@@ -1,69 +1,30 @@
-# OpenTelemetry Collector - STARTER config
-#
-# `./lab.sh configs` copies this file to workspace/configs/otel-collector-config.yaml.
-# Edit THAT copy, not this one. Instructions: exercises/01-install-and-configs.md (Part 3).
-#
-# What you are building:
-#
-#   PetClinic + OTel Java agent
-#        |  OTLP (http :4318 / grpc :4317)
-#        v
-#   [ receivers ] -> [ processors ] -> [ exporters ]
-#                                        |-- traces  -> Jaeger      (otlp_grpc/jaeger -> 127.0.0.1:14317)
-#                                        |-- metrics -> Prometheus  (prometheus exporter, scraped on 127.0.0.1:8889)
-#                                        '-- logs    -> JSON file   (workspace/logs/otel-logs.json)
-#
-# Receivers, processors and exporters are already declared below. A component only
-# runs once a pipeline in `service.pipelines` uses it, and right now there are no
-# pipelines - so `./lab.sh check` fails until you add them.
-
 receivers:
   otlp:
     protocols:
       grpc:
-        endpoint: 127.0.0.1:4317
+        endpoint: 0.0.0.0:4317
       http:
-        endpoint: 127.0.0.1:4318
+        endpoint: 0.0.0.0:4318
 
 processors:
-  # Protects the Collector from running out of memory. Put it FIRST in every pipeline.
-  memory_limiter:
-    check_interval: 1s
-    limit_mib: 256
-    spike_limit_mib: 64
-  # Batching happens inside the exporters (sending_queue.batch below), not in a
-  # processor: recent Collector releases deprecate the old `batch` processor.
+  batch:
 
 exporters:
-  # Traces -> Jaeger (Jaeger listens for OTLP gRPC on 14317 in this lab).
-  otlp_grpc/jaeger:
-    endpoint: 127.0.0.1:14317
-    tls:
-      insecure: true
-    sending_queue:
-      batch: {}           # buffer spans and send them in batches
-
-  # Metrics -> a /metrics page that Prometheus scrapes.
-  prometheus:
-    endpoint: 127.0.0.1:8889
-
-  # Logs -> one JSON document per line. Path is relative to workspace/ (the Collector runs there).
-  file/logs:
-    path: ./logs/otel-logs.json
-
-  # Prints a one-line summary per batch into workspace/logs/otelcol.log. Handy for debugging.
   debug:
-    verbosity: basic
+    verbosity: detailed
+  # HANDS-ON TASK: Add exporters for Prometheus/OTLP metrics, Jaeger/OTLP traces, and OpenSearch logs
 
 service:
   pipelines:
-    # TODO 1: traces pipeline   - receive OTLP, send to Jaeger (and debug)
-    # TODO 2: metrics pipeline  - receive OTLP, expose to Prometheus
-    # TODO 3: logs pipeline     - receive OTLP, write to the JSON file
-    #
-    # Shape of one pipeline (replace the <...> parts):
-    #
-    #   <signal>:
-    #     receivers: [<receiver>]
-    #     processors: [memory_limiter]
-    #     exporters: [<exporter>, ...]
+    traces:
+      receivers: [otlp]
+      processors: [batch]
+      exporters: [debug]
+    metrics:
+      receivers: [otlp]
+      processors: [batch]
+      exporters: [debug]
+    logs:
+      receivers: [otlp]
+      processors: [batch]
+      exporters: [debug]

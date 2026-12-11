@@ -1,27 +1,7 @@
-# Prometheus - STARTER config
-#
-# `./lab.sh configs` copies this file to workspace/configs/prometheus.yml.
-# Edit THAT copy, not this one. Instructions: exercises/01-install-and-configs.md (Part 2).
-
 global:
-  scrape_interval: 15s       # how often Prometheus pulls metrics from each target
-  evaluation_interval: 15s   # how often alert rules are evaluated
-
-# Alert rules live in a separate file next to this one. It starts empty;
-# you write the rules in exercises/02-red-traces-logs-alerts.md (Part 4).
-rule_files:
-  - alert-rules.yml
+  scrape_interval: 15s
 
 scrape_configs:
-  # TODO: add ONE scrape job so Prometheus collects PetClinic's metrics.
-  #
-  # The app does not expose /metrics itself. It pushes metrics to the OTel Collector,
-  # and the Collector's `prometheus` exporter publishes them at:
-  #
-  #     http://localhost:8889/metrics
-  #
-  # Your job needs:
-  #   - job_name: "otel-collector"
-  #   - a static target of localhost:8889
-  #   - honor_labels: true   (keep the `job="petclinic"` label the Collector sets,
-  #                           instead of overwriting it with "otel-collector")
+  - job_name: "prometheus"
+    static_configs:
+      - targets: ["localhost:9090"]
