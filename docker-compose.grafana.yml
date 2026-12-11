@@ -1,0 +1,10 @@
+# Keeps Grafana's database (dashboards, folders, alert rules and settings made in
+# the UI) in a named volume, so it survives `docker compose down` / ./stop-lab.sh.
+# Delete it on purpose with: docker volume rm opentelemetry-demo_grafana-data
+services:
+  grafana:
+    volumes:
+      - grafana-data:/var/lib/grafana
+
+volumes:
+  grafana-data:
