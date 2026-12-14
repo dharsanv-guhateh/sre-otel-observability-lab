@@ -13,6 +13,29 @@ touch "${STATE_FILE}"
 # shellcheck disable=SC1090
 source "${STATE_FILE}" || true
 
+# ---------------------------------------------------------------------------
+# Ports
+#
+# Every port the lab uses, as STATE_KEY:default. The files in configs/ are always
+# written with the DEFAULT ports. If a default port is busy, the lab asks to use
+# another one, saves the choice in workspace/.lab_state, and rewrites the port in
+# the running copy of the config (workspace/prometheus.yml, workspace/otelcol-config.yaml).
+# ---------------------------------------------------------------------------
+LAB_PORTS=(
+  "APP_PORT:8081"
+  "PROM_PORT:9090"
+  "GRAFANA_PORT:3000"
+  "JAEGER_UI_PORT:16686"
+  "JAEGER_QUERY_GRPC_PORT:16685"
+  "JAEGER_OTLP_GRPC_PORT:14317"
+  "JAEGER_OTLP_HTTP_PORT:14318"
+  "OPENSEARCH_PORT:9200"
+  "OPENSEARCH_TRANSPORT_PORT:9300"
+  "OTLP_GRPC_PORT:4317"
+  "OTLP_HTTP_PORT:4318"
+  "OTEL_PROM_EXPORTER_PORT:8889"
+)
+
 save_state() {
   local key="$1" val="$2"
   grep -v "^${key}=" "${STATE_FILE}" > "${STATE_FILE}.tmp" || true
@@ -34,6 +57,157 @@ require_cmd() {
     echo "Missing required command: $1"
     exit 1
   fi
+}
+
+arch_suffix() {
+  case "$(uname -m)" in
+    x86_64) echo "amd64" ;;
+    aarch64|arm64) echo "arm64" ;;
+    *) echo "Unsupported arch: $(uname -m)" >&2; return 1 ;;
+  esac
+}
+
+# Saved port for a key, or its default.
+port_of() {
+  local key="$1" entry
+  for entry in "${LAB_PORTS[@]}"; do
+    if [ "${entry%%:*}" = "${key}" ]; then
+      echo "${!key:-${entry##*:}}"
+      return 0
+    fi
+  done
+  return 1
+}
+
+# True if something is listening on the TCP port (any address).
+port_in_use() {
+  local port="$1"
+  if command -v ss >/dev/null 2>&1; then
+    [ -n "$(ss -ltnH "sport = :${port}" 2>/dev/null)" ]
+  else
+    (exec 3<>"/dev/tcp/127.0.0.1/${port}") 2>/dev/null
+  fi
+}
+
+# Name and pid of the program on a port, when the current user is allowed to see it.
+port_owner() {
+  command -v ss >/dev/null 2>&1 || return 0
+  ss -ltnpH "sport = :$1" 2>/dev/null | grep -o 'users:(("[^"]*",pid=[0-9]*' | head -n 1 \
+    | sed -E 's/users:\(\("([^"]*)",pid=([0-9]*)/\1 (pid \2)/' || true
+}
+
+# True if the port is the default or the saved port of ANOTHER lab component.
+port_reserved_for_other() {
+  local port="$1" own_key="$2" entry key
+  for entry in "${LAB_PORTS[@]}"; do
+    key="${entry%%:*}"
+    if [ "${key}" = "${own_key}" ]; then continue; fi
+    if [ "${entry##*:}" = "${port}" ] || [ "${!key:-}" = "${port}" ]; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+next_free_port() {
+  local port=$(( $1 + 1 )) own_key="$2"
+  while [ "${port}" -le 65535 ]; do
+    if ! port_in_use "${port}" && ! port_reserved_for_other "${port}" "${own_key}"; then
+      echo "${port}"
+      return 0
+    fi
+    port=$(( port + 1 ))
+  done
+  return 1
+}
+
+# choose_port <STATE_KEY> <label>
+# Uses the saved/default port if it is free. Otherwise proposes the next free port and
+# asks yes/no; "no" proposes the next one. Set LAB_AUTO_YES=1 to accept without asking.
+choose_port() {
+  local key="$1" label="$2" port candidate answer owner
+  port="$(port_of "${key}")"
+
+  if ! port_in_use "${port}" && ! port_reserved_for_other "${port}" "${key}"; then
+    echo "[ports] ${label}: port ${port} is free."
+  else
+    owner="$(port_owner "${port}")"
+    if port_in_use "${port}"; then
+      echo "[ports] ${label}: port ${port} is already in use by ${owner:-another program (not visible to your user, e.g. a container or a system service)}."
+    else
+      echo "[ports] ${label}: port ${port} is reserved for another lab component."
+    fi
+    candidate="${port}"
+    while true; do
+      if ! candidate="$(next_free_port "${candidate}" "${key}")"; then
+        echo "[ports] No free port found for ${label}."
+        exit 1
+      fi
+      echo "[ports] I'm going to use port ${candidate} for ${label} instead."
+      if [ "${LAB_AUTO_YES:-}" = "1" ]; then
+        echo "[ports] LAB_AUTO_YES=1: using port ${candidate}."
+        break
+      fi
+      answer=""
+      while true; do
+        if ! read -r -p "Continue with port ${candidate}? (yes/no): " answer; then
+          echo ""
+          echo "No answer received. Run the command in a terminal, or set LAB_AUTO_YES=1 to accept the proposed ports."
+          exit 1
+        fi
+        case "${answer,,}" in
+          y|yes) break 2 ;;
+          n|no)  break ;;
+          *)     echo "Please type yes or no." ;;
+        esac
+      done
+    done
+    port="${candidate}"
+    echo "[ports] ${label} will use port ${port}."
+  fi
+
+  save_state "${key}" "${port}"
+  printf -v "${key}" '%s' "${port}"
+}
+
+# Copy a config file, replacing every default lab port with the port actually in use.
+# Placeholders first, so a change like 4317->4318 and 4318->4319 cannot chain.
+render_config() {
+  local src="$1" dst="$2" entry key def act
+  local pass1=(-e '') pass2=(-e '')
+  for entry in "${LAB_PORTS[@]}"; do
+    key="${entry%%:*}"
+    def="${entry##*:}"
+    act="$(port_of "${key}")"
+    if [ "${act}" != "${def}" ]; then
+      pass1+=(-e "s/:${def}([^0-9]|\$)/:@@${key}@@\\1/g")
+      pass2+=(-e "s/@@${key}@@/${act}/g")
+      if grep -qE ":${def}([^0-9]|\$)" "${src}"; then
+        echo "[ports] ${src##*/}: port ${def} is busy on this machine, so the running copy uses ${act}."
+      fi
+    fi
+  done
+  sed -E "${pass1[@]}" "${src}" | sed -E "${pass2[@]}" > "${dst}"
+}
+
+wait_http() {
+  local url="$1" secs="$2" pid="${3:-}" i
+  for (( i = 0; i < secs; i++ )); do
+    if [ -n "${pid}" ] && ! kill -0 "${pid}" 2>/dev/null; then return 1; fi
+    if curl -sf -o /dev/null "${url}"; then return 0; fi
+    sleep 1
+  done
+  return 1
+}
+
+wait_port() {
+  local port="$1" secs="$2" pid="${3:-}" i
+  for (( i = 0; i < secs; i++ )); do
+    if [ -n "${pid}" ] && ! kill -0 "${pid}" 2>/dev/null; then return 1; fi
+    if port_in_use "${port}"; then return 0; fi
+    sleep 1
+  done
+  return 1
 }
 
 # True if an apt/dpkg package is installed (or removed but its config files are left).
@@ -80,6 +254,20 @@ stop_service() {
   fi
 }
 
+# Prints "https" or "http" if OpenSearch answers on the port (401 = up, login required).
+opensearch_scheme() {
+  local code
+  code="$(curl -sk -o /dev/null -w '%{http_code}' "https://localhost:$1" 2>/dev/null || true)"
+  case "${code}" in 200|401) echo "https"; return 0 ;; esac
+  code="$(curl -s -o /dev/null -w '%{http_code}' "http://localhost:$1" 2>/dev/null || true)"
+  case "${code}" in 200|401) echo "http"; return 0 ;; esac
+  return 1
+}
+
+# ---------------------------------------------------------------------------
+# Steps
+# ---------------------------------------------------------------------------
+
 step_clone_app() {
   echo "[1/7] Cloning and building spring-petclinic locally..."
   require_cmd git
@@ -96,70 +284,83 @@ step_clone_app() {
   ls -lh "${BIN_DIR}/opentelemetry-javaagent.jar"
 
   next_step \
-    "Install open-source Prometheus using real installation commands" \
+    "Install open-source Prometheus" \
     "./lab.sh install-prometheus" \
-    "prometheus binary is installed and http://localhost:9090/-/ready returns ready"
+    "Prometheus prints 'ready' with its URL (default http://localhost:9090)"
+}
+
+# Render workspace/prometheus.yml from the starter and (re)start Prometheus on PROM_PORT.
+start_prometheus() {
+  stop_pid prometheus "${BIN_DIR}"
+  choose_port PROM_PORT "Prometheus"
+  render_config "${CFG_DIR}/prometheus.yml.starter" "${WORK_DIR}/prometheus.yml"
+  "${BIN_DIR}/promtool" check config "${WORK_DIR}/prometheus.yml"
+
+  nohup "${BIN_DIR}/prometheus" \
+    --config.file="${WORK_DIR}/prometheus.yml" \
+    --storage.tsdb.path="${WORK_DIR}/prom-data" \
+    --web.listen-address="0.0.0.0:${PROM_PORT}" \
+    > "${WORK_DIR}/prometheus.log" 2>&1 &
+  local pid=$!
+  echo "${pid}" > "${WORK_DIR}/prometheus.pid"
+
+  # Checks our own process, so another Prometheus on another port can't fake a success.
+  if ! wait_http "http://localhost:${PROM_PORT}/-/ready" 30 "${pid}"; then
+    echo "Prometheus did not start. Last lines of ${WORK_DIR}/prometheus.log:"
+    tail -n 20 "${WORK_DIR}/prometheus.log"
+    exit 1
+  fi
+  echo "Prometheus is ready on http://localhost:${PROM_PORT} (pid ${pid})"
 }
 
 step_install_prometheus() {
   echo "Installing open-source Prometheus..."
   require_cmd curl
   require_cmd tar
-  ARCH="$(uname -m)"
-  case "${ARCH}" in
-    x86_64) PROM_ARCH="amd64" ;;
-    aarch64|arm64) PROM_ARCH="arm64" ;;
-    *) echo "Unsupported arch: ${ARCH}"; exit 1 ;;
-  esac
+  local arch
+  arch="$(arch_suffix)"
 
   PROM_VERSION="2.55.1"
-  TARBALL="prometheus-${PROM_VERSION}.linux-${PROM_ARCH}.tar.gz"
+  TARBALL="prometheus-${PROM_VERSION}.linux-${arch}.tar.gz"
   curl -fsSL -L "https://github.com/prometheus/prometheus/releases/download/v${PROM_VERSION}/${TARBALL}" \
     -o "/tmp/${TARBALL}"
   tar -xzf "/tmp/${TARBALL}" -C "${BIN_DIR}"
-  ln -sf "${BIN_DIR}/prometheus-${PROM_VERSION}.linux-${PROM_ARCH}/prometheus" "${BIN_DIR}/prometheus"
-  ln -sf "${BIN_DIR}/prometheus-${PROM_VERSION}.linux-${PROM_ARCH}/promtool" "${BIN_DIR}/promtool"
+  ln -sf "${BIN_DIR}/prometheus-${PROM_VERSION}.linux-${arch}/prometheus" "${BIN_DIR}/prometheus"
+  ln -sf "${BIN_DIR}/prometheus-${PROM_VERSION}.linux-${arch}/promtool" "${BIN_DIR}/promtool"
 
-  "${BIN_DIR}/promtool" check config "${CFG_DIR}/prometheus.yml.starter"
-  nohup "${BIN_DIR}/prometheus" \
-    --config.file="${CFG_DIR}/prometheus.yml.starter" \
-    --storage.tsdb.path="${WORK_DIR}/prom-data" \
-    > "${WORK_DIR}/prometheus.log" 2>&1 &
-  echo $! > "${WORK_DIR}/prometheus.pid"
-  sleep 2
-  curl -sf http://localhost:9090/-/ready
+  start_prometheus
 
   next_step \
-    "Manually edit ${CFG_DIR}/prometheus.yml.starter to add a scrape target, validate & restart Prometheus" \
-    "Edit ${CFG_DIR}/prometheus.yml.starter, run './lab.sh reload-prometheus', then run './lab.sh install-grafana'" \
-    "promtool check config passes and http://localhost:9090/targets shows your added scrape job"
+    "Edit ${CFG_DIR}/prometheus.yml.starter to add a scrape target (use the DEFAULT ports), then reload" \
+    "Edit the starter, run './lab.sh reload-prometheus', then './lab.sh install-grafana'" \
+    "promtool check config passes and http://localhost:${PROM_PORT}/targets shows your scrape job"
 }
 
 step_reload_prometheus() {
   echo "Validating and restarting Prometheus with ${CFG_DIR}/prometheus.yml.starter..."
-  "${BIN_DIR}/promtool" check config "${CFG_DIR}/prometheus.yml.starter"
-  if [ -f "${WORK_DIR}/prometheus.pid" ]; then
-    kill "$(cat "${WORK_DIR}/prometheus.pid")" 2>/dev/null || true
-    sleep 1
-  fi
-  nohup "${BIN_DIR}/prometheus" \
-    --config.file="${CFG_DIR}/prometheus.yml.starter" \
-    --storage.tsdb.path="${WORK_DIR}/prom-data" \
-    > "${WORK_DIR}/prometheus.log" 2>&1 &
-  echo $! > "${WORK_DIR}/prometheus.pid"
-  sleep 2
-  curl -sf http://localhost:9090/-/ready
+  start_prometheus
   next_step \
     "Install open-source Grafana" \
     "./lab.sh install-grafana" \
-    "Grafana service/process is running and http://localhost:3000/api/health responds"
+    "Grafana prints 'ready' with its URL (default http://localhost:3000)"
 }
 
 step_install_grafana() {
   echo "Installing open-source Grafana..."
-  if command -v apt-get >/dev/null 2>&1; then
+  if ! command -v apt-get >/dev/null 2>&1; then
+    echo "On non-APT systems, install Grafana OSS from https://grafana.com/grafana/download and start grafana-server."
+    return 0
+  fi
+
+  if pkg_present grafana && [ "${LAB_INSTALLED_GRAFANA:-}" != "1" ]; then
+    echo "Grafana is already installed on this machine (not by this lab)."
+    echo "The lab uses it as it is and will not change, stop or uninstall it."
+  else
+    if [ "${LAB_INSTALLED_GRAFANA:-}" = "1" ]; then stop_service grafana-server; fi
+    choose_port GRAFANA_PORT "Grafana"
     # Remember that the lab installed Grafana, so 'uninstall' removes it (and never a Grafana you had before).
-    pkg_present grafana || save_state "LAB_INSTALLED_GRAFANA" "1"
+    save_state "LAB_INSTALLED_GRAFANA" "1"
+
     sudo apt-get update -y
     sudo apt-get install -y apt-transport-https wget gnupg
     sudo mkdir -p /etc/apt/keyrings/
@@ -167,148 +368,390 @@ step_install_grafana() {
     echo "deb [signed-by=/etc/apt/keyrings/grafana.gpg] https://apt.grafana.com stable main" | sudo tee /etc/apt/sources.list.d/grafana.list >/dev/null
     sudo apt-get update -y
     sudo apt-get install -y grafana
+
+    # Port via a systemd drop-in, so grafana.ini stays untouched.
+    sudo mkdir -p /etc/systemd/system/grafana-server.service.d
+    printf '[Service]\nEnvironment=GF_SERVER_HTTP_PORT=%s\n' "${GRAFANA_PORT}" \
+      | sudo tee /etc/systemd/system/grafana-server.service.d/lab-port.conf >/dev/null
     sudo systemctl daemon-reload
-    sudo systemctl enable --now grafana-server
-  else
-    echo "On non-APT systems, install Grafana OSS from https://grafana.com/grafana/download and start grafana-server."
+    sudo systemctl enable grafana-server
+    sudo systemctl restart grafana-server
   fi
-  sleep 2
-  curl -sf http://localhost:3000/api/health || echo "Grafana may still be starting on :3000"
+
+  local port
+  port="$(port_of GRAFANA_PORT)"
+  if wait_http "http://localhost:${port}/api/health" 60; then
+    echo "Grafana is ready on http://localhost:${port} (first login: admin / admin)"
+  else
+    echo "Grafana is not answering on :${port} yet. Check: sudo journalctl -u grafana-server -n 30"
+  fi
   next_step \
     "Install open-source Jaeger and OpenSearch" \
     "./lab.sh install-jaeger-opensearch" \
-    "Jaeger responds on :16686 and OpenSearch responds on http://localhost:9200"
+    "Jaeger and OpenSearch each print 'ready' with their URLs"
 }
 
-step_install_jaeger_opensearch() {
+write_jaeger_config() {
+  cat > "${WORK_DIR}/jaeger-config.yaml" << EOF
+# Generated by lab.sh - Jaeger v2 all-in-one with in-memory storage.
+# OTLP is moved off 4317/4318 so the OpenTelemetry Collector can use them.
+# The Collector sends traces here: localhost:14317 (gRPC) / localhost:14318 (HTTP).
+service:
+  extensions: [jaeger_storage, jaeger_query]
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [batch]
+      exporters: [jaeger_storage_exporter]
+  telemetry:
+    metrics:
+      level: none
+    logs:
+      level: info
+
+extensions:
+  jaeger_storage:
+    backends:
+      memstore:
+        memory:
+          max_traces: 100000
+  jaeger_query:
+    storage:
+      traces: memstore
+    http:
+      endpoint: 0.0.0.0:${JAEGER_UI_PORT}
+    grpc:
+      endpoint: 127.0.0.1:${JAEGER_QUERY_GRPC_PORT}
+
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 127.0.0.1:${JAEGER_OTLP_GRPC_PORT}
+      http:
+        endpoint: 127.0.0.1:${JAEGER_OTLP_HTTP_PORT}
+
+processors:
+  batch:
+
+exporters:
+  jaeger_storage_exporter:
+    trace_storage: memstore
+EOF
+}
+
+install_jaeger() {
   echo "Installing open-source Jaeger..."
-  ARCH="$(uname -m)"
-  case "${ARCH}" in
-    x86_64) JAEGER_ARCH="linux-amd64" ;;
-    aarch64|arm64) JAEGER_ARCH="linux-arm64" ;;
-    *) echo "Unsupported arch: ${ARCH}"; exit 1 ;;
-  esac
+  require_cmd curl
+  require_cmd tar
+  local arch jaeger_dir jaeger_bin pid
+  arch="$(arch_suffix)"
   JAEGER_VER="2.23.0"
-  JAEGER_TAR="jaeger-${JAEGER_VER}-${JAEGER_ARCH}.tar.gz"
+  JAEGER_TAR="jaeger-${JAEGER_VER}-linux-${arch}.tar.gz"
   curl -fsSL -L "https://github.com/jaegertracing/jaeger/releases/download/v${JAEGER_VER}/${JAEGER_TAR}" \
     -o "/tmp/${JAEGER_TAR}"
   tar -xzf "/tmp/${JAEGER_TAR}" -C "${BIN_DIR}"
-  JAEGER_BIN="$(find "${BIN_DIR}" -maxdepth 2 -type f -name "jaeger*" ! -name "*.tar.gz" | head -n 1)"
-  chmod +x "${JAEGER_BIN}"
-  nohup "${JAEGER_BIN}" > "${WORK_DIR}/jaeger.log" 2>&1 &
-  echo $! > "${WORK_DIR}/jaeger.pid"
+  jaeger_dir="${BIN_DIR}/jaeger-${JAEGER_VER}-linux-${arch}"
+  jaeger_bin="${jaeger_dir}/jaeger"
+  chmod +x "${jaeger_bin}"
 
+  stop_pid jaeger "${BIN_DIR}"
+  choose_port JAEGER_UI_PORT "Jaeger UI"
+  choose_port JAEGER_QUERY_GRPC_PORT "Jaeger query gRPC"
+  choose_port JAEGER_OTLP_GRPC_PORT "Jaeger OTLP gRPC (traces from the Collector)"
+  choose_port JAEGER_OTLP_HTTP_PORT "Jaeger OTLP HTTP (traces from the Collector)"
+  write_jaeger_config
+
+  nohup "${jaeger_bin}" --config "${WORK_DIR}/jaeger-config.yaml" > "${WORK_DIR}/jaeger.log" 2>&1 &
+  pid=$!
+  echo "${pid}" > "${WORK_DIR}/jaeger.pid"
+  if ! wait_http "http://localhost:${JAEGER_UI_PORT}" 30 "${pid}"; then
+    echo "Jaeger did not start. Last lines of ${WORK_DIR}/jaeger.log:"
+    tail -n 20 "${WORK_DIR}/jaeger.log"
+    exit 1
+  fi
+  echo "Jaeger is ready: UI http://localhost:${JAEGER_UI_PORT}, OTLP gRPC localhost:${JAEGER_OTLP_GRPC_PORT}, OTLP HTTP localhost:${JAEGER_OTLP_HTTP_PORT} (pid ${pid})"
+}
+
+read_opensearch_password() {
+  if [ -n "${OPENSEARCH_INITIAL_ADMIN_PASSWORD:-}" ]; then
+    export OPENSEARCH_INITIAL_ADMIN_PASSWORD
+    return 0
+  fi
+  echo "OpenSearch needs an admin password: at least 8 characters with an upper-case letter,"
+  echo "a lower-case letter, a digit and a special character. The lab does not store it."
+  local p1 p2
+  while true; do
+    if ! read -r -s -p "OpenSearch admin password: " p1; then echo; echo "No input received."; exit 1; fi
+    echo
+    if ! read -r -s -p "Repeat the password: " p2; then echo; echo "No input received."; exit 1; fi
+    echo
+    if [ "${p1}" != "${p2}" ]; then echo "The passwords do not match. Try again."; continue; fi
+    if [ "${#p1}" -lt 8 ] || [[ ! "${p1}" =~ [A-Z] ]] || [[ ! "${p1}" =~ [a-z] ]] \
+       || [[ ! "${p1}" =~ [0-9] ]] || [[ ! "${p1}" =~ [^A-Za-z0-9] ]]; then
+      echo "Too weak. Use 8+ characters with upper-case, lower-case, a digit and a special character."
+      continue
+    fi
+    break
+  done
+  export OPENSEARCH_INITIAL_ADMIN_PASSWORD="${p1}"
+}
+
+install_opensearch() {
   echo "Installing open-source OpenSearch..."
-  if command -v apt-get >/dev/null 2>&1; then
-    pkg_present opensearch || save_state "LAB_INSTALLED_OPENSEARCH" "1"
-    sudo apt-get update -y
-    sudo apt-get install -y lsb-release ca-certificates curl gnupg
-    curl -fsSL https://artifacts.opensearch.org/publickeys/opensearch.pgp | sudo gpg --dearmor -o /usr/share/keyrings/opensearch-keyring.gpg
-    echo "deb [signed-by=/usr/share/keyrings/opensearch-keyring.gpg] https://artifacts.opensearch.org/releases/bundle/opensearch/2.x/apt stable main" | sudo tee /etc/apt/sources.list.d/opensearch-2.x.list >/dev/null
-    sudo apt-get update -y
-    sudo env OPENSEARCH_INITIAL_ADMIN_PASSWORD="${OPENSEARCH_INITIAL_ADMIN_PASSWORD:-StrongLabPass#123}" apt-get install -y opensearch
-    sudo systemctl daemon-reload
-    sudo systemctl enable --now opensearch
-  else
+  if ! command -v apt-get >/dev/null 2>&1; then
     echo "Install OpenSearch 2.x from https://opensearch.org/downloads.html and start the service."
+    return 0
   fi
 
-  sleep 4
-  curl -sf http://localhost:16686 >/dev/null && echo "Jaeger UI reachable on :16686" || echo "Check ${WORK_DIR}/jaeger.log"
-  curl -sk http://localhost:9200 >/dev/null && echo "OpenSearch reachable on :9200" || echo "OpenSearch may still be booting on :9200"
+  if pkg_present opensearch && [ "${LAB_INSTALLED_OPENSEARCH:-}" != "1" ]; then
+    echo "OpenSearch is already installed on this machine (not by this lab)."
+    echo "The lab uses it as it is and will not change, stop or uninstall it."
+  else
+    if [ "${LAB_INSTALLED_OPENSEARCH:-}" = "1" ]; then stop_service opensearch; fi
+    choose_port OPENSEARCH_PORT "OpenSearch HTTP"
+    choose_port OPENSEARCH_TRANSPORT_PORT "OpenSearch transport"
+    if ! pkg_present opensearch; then read_opensearch_password; fi
+    save_state "LAB_INSTALLED_OPENSEARCH" "1"
 
+    sudo apt-get update -y
+    sudo apt-get install -y lsb-release ca-certificates curl gnupg
+    curl -fsSL https://artifacts.opensearch.org/publickeys/opensearch.pgp | sudo gpg --batch --yes --dearmor -o /usr/share/keyrings/opensearch-keyring.gpg
+    echo "deb [signed-by=/usr/share/keyrings/opensearch-keyring.gpg] https://artifacts.opensearch.org/releases/bundle/opensearch/2.x/apt stable main" | sudo tee /etc/apt/sources.list.d/opensearch-2.x.list >/dev/null
+    sudo apt-get update -y
+    # --preserve-env passes the password without putting it on a command line (visible in 'ps').
+    sudo --preserve-env=OPENSEARCH_INITIAL_ADMIN_PASSWORD apt-get install -y opensearch
+
+    sudo sed -i -e '/^http\.port:/d' -e '/^transport\.port:/d' /etc/opensearch/opensearch.yml
+    printf 'http.port: %s\ntransport.port: %s\n' "${OPENSEARCH_PORT}" "${OPENSEARCH_TRANSPORT_PORT}" \
+      | sudo tee -a /etc/opensearch/opensearch.yml >/dev/null
+    sudo systemctl daemon-reload
+    sudo systemctl enable opensearch
+    sudo systemctl restart opensearch
+  fi
+
+  local port scheme="" i
+  port="$(port_of OPENSEARCH_PORT)"
+  echo "Waiting for OpenSearch on :${port} (can take a minute)..."
+  for (( i = 0; i < 90; i++ )); do
+    if scheme="$(opensearch_scheme "${port}")"; then break; fi
+    sleep 1
+  done
+  if [ -n "${scheme}" ]; then
+    echo "OpenSearch is ready on ${scheme}://localhost:${port}"
+    if [ "${scheme}" = "https" ]; then
+      echo "  It uses HTTPS with a self-signed certificate and a login: curl -sk -u admin:'<password>' https://localhost:${port}"
+    fi
+  else
+    echo "OpenSearch is not answering on :${port} yet. Check: sudo journalctl -u opensearch -n 50"
+  fi
+}
+
+step_install_jaeger() {
+  install_jaeger
+  next_step "Install OpenSearch" "./lab.sh install-opensearch" "OpenSearch prints 'ready' with its URL"
+}
+
+step_install_opensearch() {
+  install_opensearch
   next_step \
     "Install OpenTelemetry Collector Contrib and configure pipelines" \
     "./lab.sh install-otel-collector" \
-    "otelcol-contrib is installed and listening on OTLP ports 4317 and 4318"
+    "The Collector prints 'running' with its OTLP ports (default 4317 and 4318)"
+}
+
+step_install_jaeger_opensearch() {
+  install_jaeger
+  install_opensearch
+  next_step \
+    "Install OpenTelemetry Collector Contrib and configure pipelines" \
+    "./lab.sh install-otel-collector" \
+    "The Collector prints 'running' with its OTLP ports (default 4317 and 4318)"
+}
+
+# Render workspace/otelcol-config.yaml from the starter, validate it, and (re)start the Collector.
+deploy_otel_config() {
+  local mode="${OTELCOL_RUN_MODE:-}" bin out="${WORK_DIR}/otelcol-config.yaml" grpc http pid
+  case "${mode}" in
+    service) bin="$(command -v otelcol-contrib || echo /usr/bin/otelcol-contrib)" ;;
+    binary)  bin="${BIN_DIR}/otelcol-contrib" ;;
+    *) echo "The Collector is not installed yet. Run './lab.sh install-otel-collector' first."; exit 1 ;;
+  esac
+  grpc="$(port_of OTLP_GRPC_PORT)"
+  http="$(port_of OTLP_HTTP_PORT)"
+
+  render_config "${CFG_DIR}/otel-collector-config.yaml.starter" "${out}"
+  echo "Validating the Collector config..."
+  if ! "${bin}" validate --config="${out}"; then
+    echo "The Collector config is invalid. Fix ${CFG_DIR}/otel-collector-config.yaml.starter and run './lab.sh reload-otel-collector'."
+    exit 1
+  fi
+
+  if [ "${mode}" = "service" ]; then
+    sudo install -m 0644 "${out}" /etc/otelcol-contrib/config.yaml
+    sudo systemctl restart otelcol-contrib
+    if ! wait_port "${http}" 20 || ! systemctl is-active --quiet otelcol-contrib; then
+      echo "The Collector did not start. Last log lines:"
+      sudo journalctl -u otelcol-contrib -n 30 --no-pager || true
+      exit 1
+    fi
+  else
+    stop_pid otelcol "${BIN_DIR}"
+    nohup "${bin}" --config="${out}" > "${WORK_DIR}/otelcol.log" 2>&1 &
+    pid=$!
+    echo "${pid}" > "${WORK_DIR}/otelcol.pid"
+    if ! wait_port "${http}" 20 "${pid}"; then
+      echo "The Collector did not start. Last lines of ${WORK_DIR}/otelcol.log:"
+      tail -n 30 "${WORK_DIR}/otelcol.log"
+      exit 1
+    fi
+  fi
+  echo "The Collector is running (${mode}): OTLP gRPC :${grpc}, OTLP HTTP :${http}"
 }
 
 step_install_otel_collector() {
   echo "Installing OpenTelemetry Collector Contrib..."
-  ARCH="$(uname -m)"
-  case "${ARCH}" in
-    x86_64) OTEL_ARCH="linux_amd64" ;;
-    aarch64|arm64) OTEL_ARCH="linux_arm64" ;;
-    *) echo "Unsupported arch: ${ARCH}"; exit 1 ;;
-  esac
-
+  local arch mode="binary"
+  arch="$(arch_suffix)"
   OTEL_VER="0.140.0"
-  if command -v apt-get >/dev/null 2>&1; then
-    pkg_present otelcol-contrib || save_state "LAB_INSTALLED_OTELCOL" "1"
-    DEB_NAME="otelcol-contrib_${OTEL_VER}_${OTEL_ARCH}.deb"
+
+  # 'service' = Debian package + systemd. 'binary' = plain process from workspace/bin
+  # (no apt, LAB_OTELCOL_MODE=binary, or a Collector package that was not installed by the lab).
+  if [ "${LAB_OTELCOL_MODE:-}" != "binary" ] && command -v apt-get >/dev/null 2>&1; then
+    if pkg_present otelcol-contrib && [ "${LAB_INSTALLED_OTELCOL:-}" != "1" ]; then
+      echo "otelcol-contrib is already installed on this machine (not by this lab)."
+      echo "The lab leaves it alone and runs its own Collector from ${BIN_DIR} instead."
+    else
+      mode="service"
+    fi
+  fi
+
+  stop_pid otelcol "${BIN_DIR}"
+  if [ "${LAB_INSTALLED_OTELCOL:-}" = "1" ]; then stop_service otelcol-contrib; fi
+  choose_port OTLP_GRPC_PORT "Collector OTLP gRPC (receives from the app)"
+  choose_port OTLP_HTTP_PORT "Collector OTLP HTTP (receives from the app)"
+  choose_port OTEL_PROM_EXPORTER_PORT "Collector Prometheus exporter (you add it in the hands-on task)"
+  if port_in_use 8888; then
+    echo "[ports] Warning: port 8888 (the Collector's own metrics) is in use; the Collector may fail to start."
+  fi
+
+  if [ "${mode}" = "service" ]; then
+    save_state "LAB_INSTALLED_OTELCOL" "1"
+    DEB_NAME="otelcol-contrib_${OTEL_VER}_linux_${arch}.deb"
     curl -fsSL -L "https://github.com/open-telemetry/opentelemetry-collector-releases/releases/download/v${OTEL_VER}/${DEB_NAME}" \
       -o "/tmp/${DEB_NAME}"
     sudo dpkg -i "/tmp/${DEB_NAME}" || sudo apt-get -f install -y
-    sudo cp "${CFG_DIR}/otel-collector-config.yaml.starter" /etc/otelcol-contrib/config.yaml
-    sudo systemctl restart otelcol-contrib
-    sudo systemctl status otelcol-contrib --no-pager || true
   else
-    TAR_NAME="otelcol-contrib_${OTEL_VER}_${OTEL_ARCH}.tar.gz"
+    TAR_NAME="otelcol-contrib_${OTEL_VER}_linux_${arch}.tar.gz"
     curl -fsSL -L "https://github.com/open-telemetry/opentelemetry-collector-releases/releases/download/v${OTEL_VER}/${TAR_NAME}" \
       -o "/tmp/${TAR_NAME}"
-    tar -xzf "/tmp/${TAR_NAME}" -C "${BIN_DIR}"
-    nohup "${BIN_DIR}/otelcol-contrib" --config="${CFG_DIR}/otel-collector-config.yaml.starter" \
-      > "${WORK_DIR}/otelcol.log" 2>&1 &
-    echo $! > "${WORK_DIR}/otelcol.pid"
+    tar -xzf "/tmp/${TAR_NAME}" -C "${BIN_DIR}" otelcol-contrib
   fi
+  save_state "OTELCOL_RUN_MODE" "${mode}"
+  OTELCOL_RUN_MODE="${mode}"
+
+  deploy_otel_config
 
   next_step \
-    "Manually edit OTel Collector config & prometheus.yml.starter, then start spring-petclinic on your chosen port (default 8081)" \
-    "Edit ${CFG_DIR}/otel-collector-config.yaml.starter (and /etc/otelcol-contrib/config.yaml if using systemd) + ${CFG_DIR}/prometheus.yml.starter, restart services, then run './lab.sh run-petclinic'" \
-    "spring-petclinic starts on http://localhost:<PORT> (default 8081) and sends OTLP telemetry to :4318"
+    "Hands-on: add exporters to ${CFG_DIR}/otel-collector-config.yaml.starter (use the DEFAULT ports), then reload" \
+    "Prometheus exporter 0.0.0.0:8889, OTLP to Jaeger localhost:14317, OpenSearch https://localhost:9200; then './lab.sh reload-otel-collector' and './lab.sh run-petclinic'" \
+    "reload-otel-collector validates the config and prints 'running'"
+}
+
+step_reload_otel_collector() {
+  echo "Validating and redeploying ${CFG_DIR}/otel-collector-config.yaml.starter..."
+  deploy_otel_config
+  next_step \
+    "Start spring-petclinic with the OpenTelemetry Java agent" \
+    "./lab.sh run-petclinic" \
+    "spring-petclinic prints 'UP' with its URL (default http://localhost:8081)"
 }
 
 step_run_petclinic() {
   echo "Preparing to launch spring-petclinic with OpenTelemetry Java Agent..."
-  JAR_PATH="$(find "${APP_DIR}/target" -name "spring-petclinic-*.jar" ! -name "*javadoc*" ! -name "*sources*" | head -n 1)"
+  JAR_PATH="$(find "${APP_DIR}/target" -name "spring-petclinic-*.jar" ! -name "*javadoc*" ! -name "*sources*" 2>/dev/null | head -n 1 || true)"
   if [ -z "${JAR_PATH}" ]; then
     echo "JAR not found. Building spring-petclinic..."
-    cd "${APP_DIR}" && ./mvnw -DskipTests package
+    (cd "${APP_DIR}" && ./mvnw -DskipTests package)
     JAR_PATH="$(find "${APP_DIR}/target" -name "spring-petclinic-*.jar" ! -name "*javadoc*" ! -name "*sources*" | head -n 1)"
   fi
 
-  local default_port="${APP_PORT:-8081}"
-  local input_port=""
-  read -r -p "Port 8080 is often in use. Enter port for spring-petclinic [${default_port}]: " input_port
-  local chosen_port="${input_port:-$default_port}"
-  save_state "APP_PORT" "${chosen_port}"
+  stop_pid petclinic "${APP_DIR}"
+  choose_port APP_PORT "spring-petclinic"
+  local otlp_http pid
+  otlp_http="$(port_of OTLP_HTTP_PORT)"
+  if ! port_in_use "${otlp_http}"; then
+    echo "Warning: nothing is listening on the Collector port ${otlp_http}; telemetry will be lost until the Collector runs."
+  fi
 
   OTEL_SERVICE_NAME="spring-petclinic" \
   OTEL_TRACES_EXPORTER="otlp" \
   OTEL_METRICS_EXPORTER="otlp" \
   OTEL_LOGS_EXPORTER="otlp" \
-  OTEL_EXPORTER_OTLP_ENDPOINT="http://localhost:4318" \
+  OTEL_EXPORTER_OTLP_ENDPOINT="http://localhost:${otlp_http}" \
   OTEL_EXPORTER_OTLP_PROTOCOL="http/protobuf" \
-  nohup java -Dserver.port="${chosen_port}" \
+  nohup java -Dserver.port="${APP_PORT}" \
     -javaagent:"${BIN_DIR}/opentelemetry-javaagent.jar" \
     -jar "${JAR_PATH}" > "${WORK_DIR}/petclinic.log" 2>&1 &
-  echo $! > "${WORK_DIR}/petclinic.pid"
+  pid=$!
+  echo "${pid}" > "${WORK_DIR}/petclinic.pid"
 
-  echo "Waiting for spring-petclinic on http://localhost:${chosen_port}..."
-  for _ in $(seq 1 30); do
-    if curl -sf "http://localhost:${chosen_port}" >/dev/null; then
-      echo "spring-petclinic is UP at http://localhost:${chosen_port}"
-      break
-    fi
-    sleep 2
-  done
+  echo "Waiting for spring-petclinic on http://localhost:${APP_PORT}..."
+  if wait_http "http://localhost:${APP_PORT}" 90 "${pid}"; then
+    echo "spring-petclinic is UP at http://localhost:${APP_PORT} (sending OTLP to :${otlp_http})"
+  else
+    echo "spring-petclinic did not start. Last lines of ${WORK_DIR}/petclinic.log:"
+    tail -n 30 "${WORK_DIR}/petclinic.log"
+    exit 1
+  fi
 
-  curl -sf "http://localhost:${chosen_port}/" >/dev/null || true
-  curl -sf "http://localhost:${chosen_port}/owners/find" >/dev/null || true
+  curl -sf "http://localhost:${APP_PORT}/" >/dev/null || true
+  curl -sf "http://localhost:${APP_PORT}/owners/find" >/dev/null || true
 
   next_step \
-    "Generate traffic on http://localhost:${chosen_port} and verify metrics in Prometheus/Grafana, traces in Jaeger, and logs in OpenSearch" \
-    "Browse http://localhost:${chosen_port}, check :9090, :3000, :16686, and :9200, and run './lab.sh status'" \
-    "Requests appear in petclinic.log, metrics appear in Prometheus, and traces/logs are visible in Jaeger/OpenSearch"
+    "Generate traffic and verify metrics, traces and logs" \
+    "Browse http://localhost:${APP_PORT}, then run './lab.sh status' for every URL" \
+    "Metrics in Prometheus/Grafana, traces in Jaeger, logs in OpenSearch"
 }
 
 step_status() {
+  local port scheme
+  show() { printf '%-11s: %-5s %s\n' "$1" "$2" "$3"; }
   echo "=== Lab Status ==="
-  [ -n "${APP_PORT:-}" ] && echo "PetClinic URL : http://localhost:${APP_PORT}"
-  curl -sf http://localhost:9090/-/ready >/dev/null && echo "Prometheus    : UP (:9090)" || echo "Prometheus    : DOWN"
-  curl -sf http://localhost:3000/api/health >/dev/null && echo "Grafana       : UP (:3000)" || echo "Grafana       : DOWN"
-  curl -sf http://localhost:16686 >/dev/null && echo "Jaeger        : UP (:16686)" || echo "Jaeger        : DOWN"
-  curl -sk http://localhost:9200 >/dev/null && echo "OpenSearch    : UP (:9200)" || echo "OpenSearch    : DOWN"
+
+  if [ -n "${APP_PORT:-}" ]; then
+    if curl -sf -o /dev/null "http://localhost:${APP_PORT}"; then show "PetClinic" "UP" "http://localhost:${APP_PORT}"; else show "PetClinic" "DOWN" "(port ${APP_PORT})"; fi
+  else show "PetClinic" "-" "not started yet (./lab.sh run-petclinic)"; fi
+
+  if [ -n "${PROM_PORT:-}" ]; then
+    if curl -sf -o /dev/null "http://localhost:${PROM_PORT}/-/ready"; then show "Prometheus" "UP" "http://localhost:${PROM_PORT}"; else show "Prometheus" "DOWN" "(port ${PROM_PORT})"; fi
+  else show "Prometheus" "-" "not installed yet (./lab.sh install-prometheus)"; fi
+
+  port="$(port_of GRAFANA_PORT)"
+  if [ "${LAB_INSTALLED_GRAFANA:-}" != "1" ] && ! pkg_present grafana; then
+    show "Grafana" "-" "not installed yet (./lab.sh install-grafana)"
+  elif curl -sf -o /dev/null "http://localhost:${port}/api/health"; then show "Grafana" "UP" "http://localhost:${port}"
+  else show "Grafana" "DOWN" "(port ${port})"; fi
+
+  if [ -n "${JAEGER_UI_PORT:-}" ]; then
+    if curl -sf -o /dev/null "http://localhost:${JAEGER_UI_PORT}"; then
+      show "Jaeger" "UP" "http://localhost:${JAEGER_UI_PORT} (OTLP from Collector: :$(port_of JAEGER_OTLP_GRPC_PORT))"
+    else show "Jaeger" "DOWN" "(port ${JAEGER_UI_PORT})"; fi
+  else show "Jaeger" "-" "not installed yet (./lab.sh install-jaeger)"; fi
+
+  port="$(port_of OPENSEARCH_PORT)"
+  if [ "${LAB_INSTALLED_OPENSEARCH:-}" != "1" ] && ! pkg_present opensearch; then
+    show "OpenSearch" "-" "not installed yet (./lab.sh install-opensearch)"
+  elif scheme="$(opensearch_scheme "${port}")"; then
+    show "OpenSearch" "UP" "${scheme}://localhost:${port}$([ "${scheme}" = "https" ] && echo " (login required)")"
+  else show "OpenSearch" "DOWN" "(port ${port})"; fi
+
+  if [ -n "${OTELCOL_RUN_MODE:-}" ]; then
+    if port_in_use "$(port_of OTLP_HTTP_PORT)"; then
+      show "Collector" "UP" "OTLP gRPC :$(port_of OTLP_GRPC_PORT), HTTP :$(port_of OTLP_HTTP_PORT) (${OTELCOL_RUN_MODE})"
+    else show "Collector" "DOWN" "(OTLP HTTP port $(port_of OTLP_HTTP_PORT))"; fi
+  else show "Collector" "-" "not installed yet (./lab.sh install-otel-collector)"; fi
+
   next_step \
     "Run fault/traffic checks or inspect logs in ${WORK_DIR}" \
     "tail -n 30 ${WORK_DIR}/petclinic.log" \
@@ -342,7 +785,7 @@ step_uninstall() {
   if [ "${LAB_INSTALLED_GRAFANA:-}" = "1" ]; then
     if pkg_present grafana; then pkgs+=(grafana); fi
     candidates+=(/etc/apt/sources.list.d/grafana.list /etc/apt/keyrings/grafana.gpg)
-    dirs+=(/etc/grafana /var/lib/grafana /var/log/grafana)
+    dirs+=(/etc/grafana /var/lib/grafana /var/log/grafana /etc/systemd/system/grafana-server.service.d)
   fi
   if [ "${LAB_INSTALLED_OPENSEARCH:-}" = "1" ]; then
     if pkg_present opensearch; then pkgs+=(opensearch); fi
@@ -380,7 +823,7 @@ step_uninstall() {
 
   if [ "${confirm}" != "--yes" ]; then
     local answer=""
-    read -r -p "This cannot be undone. Type 'yes' to continue: " answer
+    read -r -p "This cannot be undone. Type 'yes' to continue: " answer || true
     if [ "${answer}" != "yes" ]; then
       echo "Aborted. Nothing was removed."
       return 0
@@ -415,7 +858,7 @@ step_uninstall() {
   next_step \
     "Start the lab again from scratch (optional)" \
     "./lab.sh clone-app" \
-    "'./lab.sh status' shows every service as DOWN until you reinstall"
+    "'./lab.sh status' shows every service as not installed until you reinstall"
 }
 
 case "${1:-help}" in
@@ -424,7 +867,10 @@ case "${1:-help}" in
   reload-prometheus) step_reload_prometheus ;;
   install-grafana) step_install_grafana ;;
   install-jaeger-opensearch) step_install_jaeger_opensearch ;;
+  install-jaeger) step_install_jaeger ;;
+  install-opensearch) step_install_opensearch ;;
   install-otel-collector) step_install_otel_collector ;;
+  reload-otel-collector) step_reload_otel_collector ;;
   run-petclinic) step_run_petclinic ;;
   status) step_status ;;
   stop) step_stop ;;
@@ -435,15 +881,29 @@ Usage: ./lab.sh <command>
 
 Commands:
   clone-app                 Clone spring-petclinic, build JAR, and download OTel Java agent
-  install-prometheus        Install Prometheus binary and start with starter config
-  reload-prometheus         Validate & restart Prometheus after manual prometheus.yml edits
-  install-grafana           Install open-source Grafana and start service
-  install-jaeger-opensearch Install Jaeger binary and OpenSearch package
-  install-otel-collector    Install OpenTelemetry Collector Contrib and apply starter config
-  run-petclinic             Prompt for port (default 8081) and start spring-petclinic + OTel agent
-  status                    Check health of lab services
+  install-prometheus        Install Prometheus binary and start it with the starter config
+  reload-prometheus         Validate & restart Prometheus after editing prometheus.yml.starter
+  install-grafana           Install open-source Grafana and start the service
+  install-jaeger-opensearch Install Jaeger and OpenSearch (same as the two commands below)
+  install-jaeger            Install and start Jaeger only
+  install-opensearch        Install and start OpenSearch only
+  install-otel-collector    Install OpenTelemetry Collector Contrib and apply the starter config
+  reload-otel-collector     Validate & redeploy the Collector after editing its starter config
+  run-petclinic             Start spring-petclinic + OTel agent (default port 8081)
+  status                    Check health and URLs of lab services
   stop                      Stop all lab processes/services (keeps everything installed)
   uninstall [--yes]         Stop the lab and remove everything it installed (asks first)
+
+Ports:
+  Every command checks its ports first. If a default port (e.g. 9090) is busy, it proposes
+  the next free one and asks yes/no; "no" proposes another. Choices are remembered.
+  Always write the DEFAULT ports in configs/*.starter; the lab rewrites them in the
+  running copies under workspace/ when a port was moved.
+  LAB_AUTO_YES=1 ./lab.sh <command>   accept proposed ports without asking
+
+Environment:
+  OPENSEARCH_INITIAL_ADMIN_PASSWORD   OpenSearch admin password (asked for if not set)
+  LAB_OTELCOL_MODE=binary             run the Collector from workspace/bin instead of apt/systemd
 EOF
     ;;
 esac
