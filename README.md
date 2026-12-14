@@ -1,128 +1,298 @@
 # SRE OpenTelemetry Observability - Hands-on Lab
 
-Instrument a real Java application with OpenTelemetry and build its observability stack **by hand**:
-no Docker, no pre-made configs. You download the binaries, write the Prometheus and OTel Collector
-configs yourself, then use RED metrics, traces and logs to detect and investigate an incident.
+Instrument a real Java application with OpenTelemetry and build its observability stack **by hand**,
+without Docker. You install Prometheus, Grafana, Jaeger, OpenSearch and the OpenTelemetry Collector,
+wire up the Collector pipelines and the Prometheus scrape job yourself, then create errors and
+traffic spikes and investigate them with metrics, traces and logs.
 
-A guided runner, `lab.sh`, does the plumbing (downloads, starting/stopping processes, checks) and
-prints the **NEXT STEP** after every command, so you always know what to do next.
+Two scripts do the plumbing:
+
+- **`lab.sh`** installs, starts, stops and uninstalls the tools. After every command it prints the
+  **NEXT STEP**, so you always know what to do next.
+- **`student-lab.sh`** runs the exercises: baseline traffic, an error burst, a traffic spike, and
+  following one request from its log line to its trace.
 
 ```
- Spring PetClinic                OTel Collector                       Backends
- + OTel Java agent   --OTLP-->   receivers -> processors -> exporters
- (port APP_PORT)     :4318                                  |-- traces  --> Jaeger      :16686 (UI)
-                                                            |-- metrics --> :8889  <--scrape-- Prometheus :9090*
-                                                            '-- logs    --> workspace/logs/otel-logs.json
+ Spring PetClinic                 OTel Collector                          Backends
+ + OTel Java agent  --OTLP/HTTP-->  receivers -> processors -> exporters
+ (:8081)            :4318                                    |-- traces  --> Jaeger (OTLP :14317, UI :16686)
+                                                             |-- metrics --> :8889 <--scrape-- Prometheus :9090 --> Grafana :3000
+                                                             '-- logs    --> OpenSearch :9200 (HTTPS)
+
+ App log with trace ids: workspace/petclinic.log
 ```
-\* Prometheus takes the first free port starting at 9090; `./lab.sh status` shows which one.
+The starter Collector config only has a `debug` exporter. Adding the Prometheus, Jaeger and
+OpenSearch exporters is your hands-on task. The ports shown are the defaults: if one is busy,
+the lab moves it (see [Ports](#ports)).
 
 ## What you will learn
 
 - Zero-code instrumentation of a Spring Boot app with the OpenTelemetry Java agent
 - OTel Collector pipelines: receivers, processors, exporters, one pipeline per signal
 - Prometheus scrape configs, `honor_labels`, and PromQL for **R**ate, **E**rrors and **D**uration
-- Following one request across a trace and its log lines (trace/log correlation)
-- Writing alert rules, and running an incident drill from alert to root cause
+- Reading a RED dashboard in Grafana during an error burst and a traffic spike
+- Following one request from a log line to its trace (trace/log correlation)
+- Client errors (4xx) vs server errors (5xx) in metrics, traces and alerts
 
 ## Prerequisites
 
 | Need | Notes |
 |---|---|
-| Linux or macOS (amd64 or arm64) | On Windows, use WSL2 |
+| Linux with `apt` and `systemd` (Ubuntu/Debian) | Tested on Ubuntu 24.04, amd64. arm64 downloads are supported but untested. On Windows, use WSL2 with systemd enabled |
+| `sudo` rights | Grafana, OpenSearch and the Collector are installed as system packages |
 | Java 17 or newer (JDK) | `java -version`. PetClinic is built from source |
-| `curl`, `tar`, `git` | `jq` is optional (used in exercise 02) |
-| Internet access | GitHub releases, GitHub (PetClinic clone) and Maven Central |
-| ~1.2 GB free disk | ~900 MB in `workspace/`, ~250 MB Maven cache in `~/.m2` |
-| Free ports | 4317, 4318, 8888, 8889, 14317, 16685, 16686, plus one for the app and one for Prometheus |
+| `curl`, `tar`, `git`, `jq` | `jq` is used by `student-lab.sh` |
+| Internet access | GitHub releases, GitHub (PetClinic clone), Maven Central, apt.grafana.com, artifacts.opensearch.org |
+| About 4.5 GB free disk | ~1 GB in `workspace/`, ~250 MB Maven cache in `~/.m2`, ~3 GB for the Grafana, OpenSearch and Collector packages |
+| At least 4 GB free RAM | OpenSearch alone reserves 1 GB of heap |
 
 ## Quick start
 
 ```bash
-./lab.sh setup        # prerequisites + choose the app port
-./lab.sh install      # download binaries + build PetClinic (a few minutes the first time)
-./lab.sh configs      # copy the starter configs into workspace/configs/
-#   -> now edit the configs by hand: exercises/01-install-and-configs.md
-./lab.sh check        # validate your configs
-./lab.sh start        # start Jaeger, Collector, Prometheus, PetClinic
-./lab.sh traffic      # generate traffic
-./lab.sh verify       # check metrics, traces and logs
-#   -> write alert rules: exercises/02-red-traces-logs-alerts.md (Part 4), then ./lab.sh reload
-./lab.sh incident     # incident drill - watch the alert fire
-./lab.sh stop
+./lab.sh clone-app                  # build PetClinic + download the OTel Java agent
+./lab.sh install-prometheus         # Prometheus (default :9090)
+./lab.sh install-grafana            # Grafana (default :3000) + Prometheus data source + lab dashboard
+./lab.sh install-jaeger-opensearch  # Jaeger UI (default :16686), OpenSearch (default :9200)
+./lab.sh install-otel-collector     # Collector (default OTLP :4317 / :4318)
+
+#   Hands-on: edit the two starter configs (see "Hands-on tasks" below), then:
+./lab.sh reload-otel-collector
+./lab.sh reload-prometheus
+
+./lab.sh run-petclinic              # the app with the OTel agent (default :8081)
+./lab.sh status                     # every component, its URL and port
+
+./student-lab.sh check              # is telemetry flowing? tells you what is missing
+./student-lab.sh baseline           # then: errors, cpu, log - watch them in Grafana
 ```
 
-Follow the two exercises in order:
+When you are done: `./lab.sh stop` to stop everything, or `./lab.sh uninstall` to remove it.
 
-1. [exercises/01-install-and-configs.md](exercises/01-install-and-configs.md) - install, edit `prometheus.yml` and the Collector pipelines, start the stack
-2. [exercises/02-red-traces-logs-alerts.md](exercises/02-red-traces-logs-alerts.md) - RED metrics, traces, logs, alert rules, incident drill, debrief
+## Step by step
+
+### 1. Install the tools
+
+| # | Command | Check it worked |
+|---|---|---|
+| 1 | `./lab.sh clone-app` | `workspace/spring-petclinic/target/*.jar` and `workspace/bin/opentelemetry-javaagent.jar` exist |
+| 2 | `./lab.sh install-prometheus` | Prints `Prometheus is ready on http://localhost:<port>` |
+| 3 | `./lab.sh install-grafana` | Prints the Grafana URL and the dashboard URL. First login: `admin` / `admin` |
+| 4 | `./lab.sh install-jaeger-opensearch` | Prints the Jaeger UI URL and `OpenSearch is ready on https://localhost:<port>`. It asks for an OpenSearch admin password (see below) |
+| 5 | `./lab.sh install-otel-collector` | Prints `The Collector is running (service): OTLP gRPC :4317, OTLP HTTP :4318` |
+
+`install-jaeger-opensearch` is the same as running `./lab.sh install-jaeger` and
+`./lab.sh install-opensearch` one after the other.
+
+**OpenSearch password:** OpenSearch needs an admin password of at least 8 characters with an
+upper-case letter, a lower-case letter, a digit and a special character. The script asks for it
+twice and does not store it. To skip the question, export it first:
+`export OPENSEARCH_INITIAL_ADMIN_PASSWORD='<your-password>'`. OpenSearch applies its own, stricter
+strength check, so a password that passes the script's check can still be rejected during install.
+OpenSearch then answers on **HTTPS** with a self-signed certificate and asks for a login:
+`curl -sk -u admin:'<your-password>' https://localhost:9200`.
+
+### 2. Hands-on tasks: wire up the pipelines
+
+Edit the files in `configs/` and always write the **default** ports. If the lab moved a port,
+it rewrites it for you in the running copy under `workspace/`.
+
+**a) Collector: `configs/otel-collector-config.yaml.starter`.** At the `HANDS-ON TASK` comment, add:
+
+| Signal | Exporter to add | Where it sends |
+|---|---|---|
+| metrics | `prometheus` | listens on `0.0.0.0:8889` for Prometheus to scrape |
+| traces | `otlp` to Jaeger | `localhost:14317`, without TLS (`tls: insecure: true`) |
+| logs | `opensearch` | `https://localhost:9200`, with basic auth and TLS verification skipped (self-signed certificate) |
+
+Add each exporter to its pipeline, keep `debug`, then validate and deploy:
+
+```bash
+./lab.sh reload-otel-collector   # validates the config; nothing is deployed if it is invalid
+```
+
+**b) Prometheus: `configs/prometheus.yml.starter`.** Prometheus *pulls* metrics, so it must scrape
+the Collector's exporter. Add a job named `otel-collector` with target `localhost:8889` and
+`honor_labels: true`, so Prometheus keeps the `job="spring-petclinic"` label that the Collector sets.
+
+```bash
+./lab.sh reload-prometheus       # validates with promtool, then restarts Prometheus
+```
+
+Check: `http://localhost:9090/targets` shows the `otel-collector` job as UP.
+
+### 3. Run the app
+
+```bash
+./lab.sh run-petclinic
+```
+
+The app sends traces, metrics and logs over OTLP to the Collector, and pushes metrics every 15s.
+Its own log, `workspace/petclinic.log`, prints `trace_id` and `span_id` on every line.
+
+### 4. Exercises: create errors and spikes, watch them in Grafana
+
+Open the dashboard first: `http://localhost:3000/d/petclinic-red` (folder **SRE Lab**). It shows
+request rate, error ratio, p95 latency, requests by status code and route, and JVM CPU, heap and
+threads. It refreshes every 10s.
+
+| Command | What it does | Watch |
+|---|---|---|
+| `./student-lab.sh check` | Checks every endpoint, metrics in Prometheus, traces in Jaeger and trace ids in the app log, and says which hands-on task is missing | Terminal |
+| `./student-lab.sh log` | One failing request (`/oups`) with a trace id chosen by the script: its log lines, its Jaeger link, and an OpenSearch query | Log line -> Jaeger trace |
+| `./student-lab.sh baseline` | 60s of healthy traffic; saves Rate, Errors, p95 and CPU as your baseline | Dashboard |
+| `./student-lab.sh errors` | A burst of HTTP 500, 400 and 404 errors plus normal requests. Compares HTTP metrics, Jaeger error spans and ERROR log lines, and checks whether a ">5% error ratio" alert would fire | *Error ratio*, *Request rate by status code*, Jaeger, the log |
+| `./student-lab.sh cpu` | A traffic spike: 8 concurrent clients for 60s on the heaviest pages. Shows live JVM CPU next to Prometheus | *JVM CPU*, *Request rate*, *p95 latency* |
+| `./student-lab.sh trace-logs <trace_id>` | All log lines for one trace. Without an id, lists recent ones | Terminal |
+| `./student-lab.sh red` | Current Rate / Errors / Duration / CPU next to your baseline, with the PromQL | Terminal |
+
+Every command explains what it is about to do, measures the result and ends with questions to
+think about. Settings are environment variables, for example:
+
+```bash
+CPU_WORKERS=16 CPU_SECONDS=90 ./student-lab.sh cpu     # a bigger spike
+ERROR_REQUESTS=100 ./student-lab.sh errors             # a bigger error burst
+```
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `BASELINE_SECONDS` | 60 | How long `baseline` sends traffic |
+| `ERROR_REQUESTS` / `OK_REQUESTS` | 40 / 20 | Failing / normal requests sent by `errors` |
+| `CPU_WORKERS` / `CPU_SECONDS` | 8 / 60 | Concurrent clients and duration of the `cpu` spike |
+| `METRIC_WAIT` | 60 | Max seconds to wait for Prometheus to count the requests (0 = don't wait) |
+| `WINDOW` | 1m | PromQL range for `rate()` |
+
+PetClinic pages the exercises use: `/oups` always throws an exception (500), `/owners/99999` is an
+unknown owner (500), `/owners/abc` is an invalid id (400), and any unknown page gives 404.
+
+## Ports
+
+Every command checks its ports before it starts anything. If a default port is busy, it shows
+what is using it and proposes the next free one:
+
+```
+[ports] Prometheus: port 9090 is already in use by another program (...).
+[ports] I'm going to use port 9091 for Prometheus instead.
+Continue with port 9091? (yes/no): no
+[ports] I'm going to use port 9092 for Prometheus instead.
+Continue with port 9092? (yes/no): yes
+```
+
+- The choice is saved in `workspace/.lab_state` and reused by later commands, `status` and `student-lab.sh`.
+- `LAB_AUTO_YES=1 ./lab.sh <command>` accepts the proposed ports without asking.
+- `./lab.sh status` always shows the ports actually in use.
+
+| Component | Default port(s) | Listens on |
+|---|---|---|
+| PetClinic | 8081 | all interfaces |
+| Prometheus | 9090 | all interfaces |
+| Grafana | 3000 | all interfaces (login required) |
+| Jaeger | UI 16686; query gRPC 16685; OTLP from the Collector 14317 (gRPC) and 14318 (HTTP) | UI on all interfaces, the rest on 127.0.0.1 |
+| OpenSearch | HTTP 9200 (HTTPS + login), transport 9300 | 127.0.0.1 |
+| Collector | OTLP 4317 (gRPC) and 4318 (HTTP); Prometheus exporter 8889; own metrics 8888 (fixed) | as written in your Collector config (the starter uses `0.0.0.0`); 8888 on 127.0.0.1 |
 
 ## Commands
 
+### `lab.sh`
+
 | Command | What it does |
 |---|---|
-| `./lab.sh setup` | Checks Java 17+, curl, tar, git and ports; asks for `APP_PORT`; creates `workspace/` |
-| `./lab.sh install` | Downloads Prometheus, otelcol-contrib, Jaeger, the Java agent; clones and builds PetClinic |
-| `./lab.sh configs [--force]` | Copies the starters into `workspace/configs/` (`--force` overwrites your edits) |
-| `./lab.sh check` | `promtool check config`, `otelcol-contrib validate`, and lab-specific checks |
-| `./lab.sh start` | Starts all four processes in the background and waits until each one answers |
-| `./lab.sh traffic [seconds]` | Normal browsing traffic, default 60s |
-| `./lab.sh verify` | Checks RED metrics in Prometheus, traces in Jaeger, trace-linked logs in the log file |
-| `./lab.sh incident [seconds]` | Error-heavy traffic, default 180s, printing alert states every 15s |
-| `./lab.sh reload` | Re-validates configs, reloads Prometheus, restarts the Collector |
-| `./lab.sh status` | Finished steps, running processes, URLs |
-| `./lab.sh logs <app\|otelcol\|prometheus\|jaeger>` | Follows a process log |
-| `./lab.sh stop` | Stops all lab processes |
-| `./lab.sh reset [--all]` | Clears configs, logs, data and progress (keeps downloads); `--all` deletes `workspace/` |
+| `./lab.sh clone-app` | Clones and builds Spring PetClinic, downloads the OpenTelemetry Java agent |
+| `./lab.sh install-prometheus` | Downloads Prometheus 2.55.1 into `workspace/bin/` and starts it with the starter config |
+| `./lab.sh reload-prometheus` | Validates `configs/prometheus.yml.starter` with promtool and restarts Prometheus |
+| `./lab.sh install-grafana` | Installs Grafana from apt.grafana.com, starts it, and runs `setup-grafana` |
+| `./lab.sh setup-grafana` | Adds the "Prometheus (SRE lab)" data source and the lab dashboard to Grafana. Run it again if Prometheus moved to another port |
+| `./lab.sh install-jaeger-opensearch` | Runs `install-jaeger` and `install-opensearch` |
+| `./lab.sh install-jaeger` | Downloads Jaeger 2.23.0 and starts it with in-memory storage |
+| `./lab.sh install-opensearch` | Installs OpenSearch 2.x from artifacts.opensearch.org and starts it |
+| `./lab.sh install-otel-collector` | Installs OpenTelemetry Collector Contrib 0.140.0 (Debian package + systemd) and deploys the starter config |
+| `./lab.sh reload-otel-collector` | Validates `configs/otel-collector-config.yaml.starter` and redeploys the Collector |
+| `./lab.sh run-petclinic` | Starts PetClinic with the OTel Java agent |
+| `./lab.sh status` | Every component: UP/DOWN, URL and port |
+| `./lab.sh stop` | Stops everything the lab started; keeps everything installed |
+| `./lab.sh uninstall [--yes]` | Stops the lab and removes everything it installed (asks first) |
 
-Useful environment variables:
+### Environment variables for `lab.sh`
 
-| Variable | Default | Use |
-|---|---|---|
-| `APP_PORT` | asked during setup | `APP_PORT=8081 ./lab.sh setup` skips the question |
-| `PROM_PORT` | first free from 9090 | Force a Prometheus port during setup |
-| `LAB_BIND` | `127.0.0.1` | `LAB_BIND=0.0.0.0 ./lab.sh start` to open the UIs from another machine (e.g. a VM) |
-| `PROM_VERSION`, `OTELCOL_VERSION`, `JAEGER_VERSION`, `OTEL_JAVA_AGENT_VERSION` | 3.17.0, 0.167.0, 2.23.0, 2.34.0 | Pin other versions during install |
+| Variable | Use |
+|---|---|
+| `LAB_AUTO_YES=1` | Accept proposed ports without asking |
+| `OPENSEARCH_INITIAL_ADMIN_PASSWORD` | OpenSearch admin password (asked for if not set) |
+| `LAB_OTELCOL_MODE=binary` | Run the Collector as a plain process from `workspace/bin/` instead of the Debian package |
+| `OTEL_METRIC_EXPORT_INTERVAL` | How often PetClinic pushes metrics, in ms (default 15000) |
+
+## Stopping, restarting and uninstalling
+
+```bash
+./lab.sh stop              # stop everything, keep it installed
+./lab.sh uninstall         # show what will be removed, then ask you to type 'yes'
+./lab.sh uninstall --yes   # the same, without the question
+```
+
+`uninstall` removes:
+
+- the Grafana, OpenSearch and Collector packages the lab installed, their apt repositories and
+  signing keys, and their config, data and log folders;
+- the whole `workspace/` folder: binaries, the PetClinic clone, Prometheus data and logs;
+- the archives downloaded to `/tmp`.
+
+It keeps Java, git, curl and the other apt prerequisites, the Maven cache in `~/.m2`, and any
+Grafana, OpenSearch or Collector that was already installed before the lab.
+
+**After a reboot:** Grafana, OpenSearch and the Collector start again by themselves (systemd).
+Prometheus, Jaeger and PetClinic do not. Start them with `./lab.sh reload-prometheus`,
+`./lab.sh install-jaeger` and `./lab.sh run-petclinic`.
 
 ## Repository layout
 
 ```
 .
 ├── README.md
-├── lab.sh                                  # Guided CLI runner printing NEXT STEP after every command
+├── lab.sh                                  # Installs, starts, stops and uninstalls the tools; prints NEXT STEP
+├── student-lab.sh                          # Exercises: check, log, baseline, errors, cpu, trace-logs, red
 ├── configs/
-│   ├── prometheus.yml.starter              # Minimal Prometheus config students edit (scrape job)
-│   ├── otel-collector-config.yaml.starter  # Collector with receivers/exporters declared, pipelines left to wire up
-│   └── petclinic-otel.env.example          # OTel Java agent settings + APP_PORT
+│   ├── prometheus.yml.starter              # Prometheus config you edit (add the Collector scrape job)
+│   ├── otel-collector-config.yaml.starter  # Collector config you edit (add the exporters)
+│   └── petclinic-otel.env.example          # Reference: OTel Java agent settings explained
+├── grafana/
+│   └── dashboards/petclinic-red.json       # RED + JVM dashboard, loaded by ./lab.sh setup-grafana
 ├── exercises/
-│   ├── 01-install-and-configs.md           # Install, edit prometheus.yml and the Collector pipelines, start
-│   └── 02-red-traces-logs-alerts.md        # RED, traces, logs, alert rules, incident drill, debrief
+│   ├── 01-install-and-configs.md
+│   └── 02-red-traces-logs-alerts.md
 └── workspace/                              # Created at runtime, gitignored
-    ├── bin/                                # prometheus, promtool, otelcol-contrib, jaeger, opentelemetry-javaagent.jar
+    ├── bin/                                # prometheus, promtool, jaeger, opentelemetry-javaagent.jar
     ├── spring-petclinic/                   # Clone of https://github.com/spring-projects/spring-petclinic
-    ├── configs/                            # YOUR edited copies of the starters + alert-rules.yml
-    ├── logs/                               # Process logs and otel-logs.json
-    ├── data/  run/                         # Prometheus TSDB, pid files
-    └── .lab_state                          # Chosen APP_PORT/PROM_PORT and finished steps
+    ├── prometheus.yml                      # Running copy of the Prometheus starter (ports filled in)
+    ├── jaeger-config.yaml                  # Generated Jaeger config
+    ├── prom-data/                          # Prometheus data
+    ├── *.log, *.pid                        # Process logs (petclinic.log has trace ids) and pid files
+    ├── student-baseline                    # Baseline saved by ./student-lab.sh baseline
+    └── .lab_state                          # Chosen ports and what the lab installed
 ```
 
-The files in `configs/` are never edited during the lab. Students edit the copies in
-`workspace/configs/`, so `./lab.sh configs --force` or `./lab.sh reset` always gives a clean start.
+The Collector's running config is `/etc/otelcol-contrib/config.yaml` (Debian package), or
+`workspace/otelcol-config.yaml` with `LAB_OTELCOL_MODE=binary`.
 
 ## Troubleshooting
 
 | Symptom | What to do |
 |---|---|
-| `Port NNNN is already in use` | Another program (often a Docker lab) owns it. `ss -ltnp 'sport = :NNNN'` shows the owner. Stop it or choose another app port |
-| `check` fails | Read the `[XX]` lines. The tables in exercise 01, Part 5 list the common causes |
-| `verify`: no requests counted | Run `./lab.sh traffic`, wait 30s. Still nothing: check the `metrics` pipeline and `honor_labels: true` |
-| `verify`: service not in Jaeger | Check the `traces` pipeline uses `otlp_grpc/jaeger`; see `./lab.sh logs otelcol` |
-| PetClinic build fails | Needs a JDK (not just a JRE) 17+ and access to Maven Central. Re-run `./lab.sh install` |
-| `incident`: no alert rules loaded | Write `workspace/configs/alert-rules.yml` (exercise 02, Part 4) and run `./lab.sh reload` |
+| A port is already in use | The lab proposes another one; answer `yes`. `./lab.sh status` shows the ports in use |
+| `reload-otel-collector` says the config is invalid | Read the error line: it names the key and line. Nothing was deployed, so the old config keeps running |
+| The Collector does not start | Debian package: `sudo journalctl -u otelcol-contrib -n 50`. Binary mode: `workspace/otelcol.log` |
+| `student-lab.sh check`: no HTTP metrics | The Collector needs the `prometheus` exporter in the metrics pipeline, and Prometheus needs the `otel-collector` scrape job. Check `http://localhost:9090/targets` |
+| `check`: metrics exist, but not with `job="spring-petclinic"` | Add `honor_labels: true` to the `otel-collector` scrape job, then `./lab.sh reload-prometheus` |
+| `check`: no traces in Jaeger | The traces pipeline needs an `otlp` exporter to `localhost:14317` with `tls: insecure: true` |
+| Grafana dashboard is empty | Prometheus must have data first (`./student-lab.sh check`). If Prometheus moved to another port, run `./lab.sh setup-grafana` |
+| `./lab.sh status` shows OpenSearch DOWN | It can take a minute to start. Then: `sudo journalctl -u opensearch -n 50` |
+| PetClinic does not start | Read `workspace/petclinic.log`. The build needs a JDK 17+ (not just a JRE) and access to Maven Central |
 
 ## Notes for instructors
 
-- Solutions are inside collapsible **Stuck?** blocks in exercise 01; the alert rules are given in exercise 02.
-- All services listen on `127.0.0.1` only by default. Use `LAB_BIND=0.0.0.0` only on a trusted network:
-  PetClinic, Prometheus and Jaeger have no authentication.
-- PetClinic's `/oups` page throws an exception on purpose; the traffic and incident commands use it to create errors.
-- The lab was tested on Linux amd64 with Java 21 and the default versions above.
+- This repository has no solution configs. `student-lab.sh check` tells students which piece is
+  missing, without giving away the YAML.
+- PetClinic, Prometheus and the Jaeger UI have no authentication and listen on all interfaces, and so
+  does the Collector with the starter config. Run the lab on a trusted network or behind a firewall.
+- `./lab.sh setup-grafana` only changes a Grafana that the lab installed. For a Grafana you had
+  before, it prints how to add the data source and import the dashboard by hand.
+- `student-lab.sh` replaces the Docker-based `student-lab.sh` on the `otel-lab-test` branch. Its `cpu`
+  command creates a traffic spike on the app, not a busy loop in a container.
