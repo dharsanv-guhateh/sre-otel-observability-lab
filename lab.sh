@@ -36,6 +36,50 @@ require_cmd() {
   fi
 }
 
+# True if an apt/dpkg package is installed (or removed but its config files are left).
+pkg_present() {
+  command -v dpkg-query >/dev/null 2>&1 || return 1
+  local status
+  status="$(dpkg-query -W -f='${db:Status-Abbrev}' "$1" 2>/dev/null || true)"
+  [ -n "${status}" ] && [ "${status:1:1}" != "n" ]
+}
+
+# Stop a background process this script started, using workspace/<name>.pid.
+# The process is only killed if its command line contains <owner_path>, so a stale
+# PID file can never kill an unrelated process (e.g. another Prometheus on 9090).
+stop_pid() {
+  local name="$1" owner_path="$2" pid_file="${WORK_DIR}/$1.pid" pid
+  [ -f "${pid_file}" ] || return 0
+  pid="$(cat "${pid_file}")"
+  if kill -0 "${pid}" 2>/dev/null && ps -p "${pid}" -o args= | grep -qF -- "${owner_path}"; then
+    kill "${pid}" 2>/dev/null || true
+    for _ in $(seq 1 15); do
+      kill -0 "${pid}" 2>/dev/null || break
+      sleep 1
+    done
+    if kill -0 "${pid}" 2>/dev/null; then
+      kill -9 "${pid}" 2>/dev/null || true
+    fi
+    echo "Stopped ${name} (pid ${pid})"
+  else
+    echo "${name}: not running (removed stale pid file)"
+  fi
+  rm -f "${pid_file}"
+}
+
+# Stop a systemd service if it exists and is running.
+stop_service() {
+  local svc="$1"
+  command -v systemctl >/dev/null 2>&1 || return 0
+  systemctl cat "${svc}.service" >/dev/null 2>&1 || return 0
+  if systemctl is-active --quiet "${svc}"; then
+    sudo systemctl stop "${svc}"
+    echo "Stopped service ${svc}"
+  else
+    echo "${svc}: service not running"
+  fi
+}
+
 step_clone_app() {
   echo "[1/7] Cloning and building spring-petclinic locally..."
   require_cmd git
@@ -114,6 +158,8 @@ step_reload_prometheus() {
 step_install_grafana() {
   echo "Installing open-source Grafana..."
   if command -v apt-get >/dev/null 2>&1; then
+    # Remember that the lab installed Grafana, so 'uninstall' removes it (and never a Grafana you had before).
+    pkg_present grafana || save_state "LAB_INSTALLED_GRAFANA" "1"
     sudo apt-get update -y
     sudo apt-get install -y apt-transport-https wget gnupg
     sudo mkdir -p /etc/apt/keyrings/
@@ -154,6 +200,7 @@ step_install_jaeger_opensearch() {
 
   echo "Installing open-source OpenSearch..."
   if command -v apt-get >/dev/null 2>&1; then
+    pkg_present opensearch || save_state "LAB_INSTALLED_OPENSEARCH" "1"
     sudo apt-get update -y
     sudo apt-get install -y lsb-release ca-certificates curl gnupg
     curl -fsSL https://artifacts.opensearch.org/publickeys/opensearch.pgp | sudo gpg --dearmor -o /usr/share/keyrings/opensearch-keyring.gpg
@@ -187,6 +234,7 @@ step_install_otel_collector() {
 
   OTEL_VER="0.140.0"
   if command -v apt-get >/dev/null 2>&1; then
+    pkg_present otelcol-contrib || save_state "LAB_INSTALLED_OTELCOL" "1"
     DEB_NAME="otelcol-contrib_${OTEL_VER}_${OTEL_ARCH}.deb"
     curl -fsSL -L "https://github.com/open-telemetry/opentelemetry-collector-releases/releases/download/v${OTEL_VER}/${DEB_NAME}" \
       -o "/tmp/${DEB_NAME}"
@@ -267,6 +315,109 @@ step_status() {
     "Live HTTP requests and OTel agent startup logs are visible without fatal errors"
 }
 
+stop_all() {
+  echo "Stopping lab processes..."
+  stop_pid petclinic  "${APP_DIR}"
+  stop_pid otelcol    "${BIN_DIR}"
+  stop_pid jaeger     "${BIN_DIR}"
+  stop_pid prometheus "${BIN_DIR}"
+  # Only services this lab installed; a Grafana/OpenSearch you had before is left alone.
+  if [ "${LAB_INSTALLED_OTELCOL:-}" = "1" ]; then stop_service otelcol-contrib; fi
+  if [ "${LAB_INSTALLED_GRAFANA:-}" = "1" ]; then stop_service grafana-server; fi
+  if [ "${LAB_INSTALLED_OPENSEARCH:-}" = "1" ]; then stop_service opensearch; fi
+}
+
+step_stop() {
+  stop_all
+  next_step \
+    "Lab is stopped; installed tools and data are kept" \
+    "Re-run the install steps to start again, or './lab.sh uninstall' to remove everything" \
+    "'./lab.sh status' shows every service as DOWN"
+}
+
+step_uninstall() {
+  local confirm="${1:-}"
+  local pkgs=() files=() dirs=() candidates=()
+
+  if [ "${LAB_INSTALLED_GRAFANA:-}" = "1" ]; then
+    if pkg_present grafana; then pkgs+=(grafana); fi
+    candidates+=(/etc/apt/sources.list.d/grafana.list /etc/apt/keyrings/grafana.gpg)
+    dirs+=(/etc/grafana /var/lib/grafana /var/log/grafana)
+  fi
+  if [ "${LAB_INSTALLED_OPENSEARCH:-}" = "1" ]; then
+    if pkg_present opensearch; then pkgs+=(opensearch); fi
+    candidates+=(/etc/apt/sources.list.d/opensearch-2.x.list /usr/share/keyrings/opensearch-keyring.gpg)
+    dirs+=(/etc/opensearch /var/lib/opensearch /var/log/opensearch)
+  fi
+  if [ "${LAB_INSTALLED_OTELCOL:-}" = "1" ]; then
+    if pkg_present otelcol-contrib; then pkgs+=(otelcol-contrib); fi
+    dirs+=(/etc/otelcol-contrib)
+  fi
+  for f in "${candidates[@]}"; do
+    if [ -e "${f}" ]; then files+=("${f}"); fi
+  done
+  local existing_dirs=()
+  for d in "${dirs[@]}"; do
+    if [ -e "${d}" ]; then existing_dirs+=("${d}"); fi
+  done
+
+  echo "=== ./lab.sh uninstall will ==="
+  echo "  - stop all lab processes and services"
+  [ "${#pkgs[@]}" -gt 0 ]          && echo "  - purge apt packages        : ${pkgs[*]}"
+  [ "${#files[@]}" -gt 0 ]         && echo "  - remove apt repos and keys : ${files[*]}"
+  [ "${#existing_dirs[@]}" -gt 0 ] && echo "  - delete config/data/logs   : ${existing_dirs[*]}"
+  echo "  - delete ${WORK_DIR}"
+  echo "      (Prometheus/Jaeger/Collector binaries, PetClinic clone, Prometheus data, logs, lab state)"
+  echo "  - delete downloaded archives in /tmp"
+  echo "Kept: Java, git, curl/wget/gnupg and other apt prerequisites, ~/.m2 Maven cache, and any"
+  echo "      Grafana/OpenSearch/Collector that was already installed before the lab."
+  for p in grafana opensearch otelcol-contrib; do
+    if pkg_present "${p}" && [[ " ${pkgs[*]} " != *" ${p} "* ]]; then
+      echo "      -> ${p} is installed but was not installed by this lab, so it is kept."
+    fi
+  done
+  echo ""
+
+  if [ "${confirm}" != "--yes" ]; then
+    local answer=""
+    read -r -p "This cannot be undone. Type 'yes' to continue: " answer
+    if [ "${answer}" != "yes" ]; then
+      echo "Aborted. Nothing was removed."
+      return 0
+    fi
+  fi
+
+  stop_all
+
+  if [ "${#pkgs[@]}" -gt 0 ]; then
+    echo "Purging ${pkgs[*]}..."
+    sudo apt-get purge -y "${pkgs[@]}"
+  fi
+  if [ "${#files[@]}" -gt 0 ]; then
+    sudo rm -f "${files[@]}"
+  fi
+  if [ "${#existing_dirs[@]}" -gt 0 ]; then
+    sudo rm -rf "${existing_dirs[@]}"
+  fi
+  if command -v systemctl >/dev/null 2>&1; then
+    sudo systemctl daemon-reload || true
+  fi
+
+  rm -f /tmp/prometheus-*.linux-*.tar.gz /tmp/jaeger-*-linux-*.tar.gz \
+        /tmp/otelcol-contrib_*.deb /tmp/otelcol-contrib_*.tar.gz
+
+  case "${WORK_DIR}" in
+    "${REPO_ROOT}/workspace") rm -rf "${WORK_DIR}" ;;
+    *) echo "Refusing to delete unexpected path: ${WORK_DIR}"; exit 1 ;;
+  esac
+
+  echo "Uninstall complete."
+  next_step \
+    "Start the lab again from scratch (optional)" \
+    "./lab.sh clone-app" \
+    "'./lab.sh status' shows every service as DOWN until you reinstall"
+}
+
 case "${1:-help}" in
   clone-app) step_clone_app ;;
   install-prometheus) step_install_prometheus ;;
@@ -276,6 +427,8 @@ case "${1:-help}" in
   install-otel-collector) step_install_otel_collector ;;
   run-petclinic) step_run_petclinic ;;
   status) step_status ;;
+  stop) step_stop ;;
+  uninstall) step_uninstall "${2:-}" ;;
   *)
     cat << 'EOF'
 Usage: ./lab.sh <command>
@@ -283,12 +436,14 @@ Usage: ./lab.sh <command>
 Commands:
   clone-app                 Clone spring-petclinic, build JAR, and download OTel Java agent
   install-prometheus        Install Prometheus binary and start with starter config
-  reload-prometheus       Validate & restart Prometheus after manual prometheus.yml edits
+  reload-prometheus         Validate & restart Prometheus after manual prometheus.yml edits
   install-grafana           Install open-source Grafana and start service
   install-jaeger-opensearch Install Jaeger binary and OpenSearch package
   install-otel-collector    Install OpenTelemetry Collector Contrib and apply starter config
   run-petclinic             Prompt for port (default 8081) and start spring-petclinic + OTel agent
   status                    Check health of lab services
+  stop                      Stop all lab processes/services (keeps everything installed)
+  uninstall [--yes]         Stop the lab and remove everything it installed (asks first)
 EOF
     ;;
 esac
