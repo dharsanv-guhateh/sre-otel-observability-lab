@@ -44,6 +44,7 @@ save_state() {
 }
 
 next_step() {
+  if [ -n "${NEXT_STEP_QUIET:-}" ]; then return 0; fi
   echo ""
   echo "======================================================================"
   echo "NEXT STEP : $1"
@@ -884,47 +885,179 @@ step_stop() {
     "'./lab.sh status' shows every service as DOWN"
 }
 
-step_uninstall() {
-  local confirm="${1:-}"
-  local pkgs=() files=() dirs=() candidates=()
+# ---------------------------------------------------------------------------
+# Uninstall: one tool, several tools, or everything
+# ---------------------------------------------------------------------------
+UNINSTALL_TOOLS=(petclinic prometheus grafana jaeger opensearch otel-collector)
 
-  if [ "${LAB_INSTALLED_GRAFANA:-}" = "1" ]; then
-    if pkg_present grafana; then pkgs+=(grafana); fi
-    candidates+=(/etc/apt/sources.list.d/grafana.list /etc/apt/keyrings/grafana.gpg)
-    dirs+=(/etc/grafana /var/lib/grafana /var/log/grafana /etc/systemd/system/grafana-server.service.d)
+# The plan, filled by plan_uninstall_* and carried out by step_uninstall.
+U_PROCS=()      # "pidname" entries for stop_pid (owner path in U_PROC_OWNER)
+U_PROC_OWNER=()
+U_SERVICES=()   # systemd services to stop
+U_PKGS=()       # apt packages to purge
+U_SUDO_PATHS=() # system files/folders (removed with sudo)
+U_PATHS=()      # lab files in workspace/ and /tmp
+U_KEYS=()       # keys to drop from workspace/.lab_state
+U_NOTES=()      # lines shown in the plan
+
+u_add_path()      { local p; for p in "$@"; do if [ -e "${p}" ] || [ -L "${p}" ]; then U_PATHS+=("${p}"); fi; done; }
+u_add_sudo_path() { local p; for p in "$@"; do if [ -e "${p}" ] || [ -L "${p}" ]; then U_SUDO_PATHS+=("${p}"); fi; done; }
+u_add_proc()      { U_PROCS+=("$1"); U_PROC_OWNER+=("$2"); }
+
+# Plan for an apt-installed tool: only if this lab installed it.
+u_plan_apt_tool() {
+  local label="$1" marker="$2" pkg="$3" service="$4"
+  if [ "${!marker:-}" = "1" ]; then
+    U_SERVICES+=("${service}")
+    if pkg_present "${pkg}"; then U_PKGS+=("${pkg}"); fi
+    U_KEYS+=("${marker}")
+    return 0
   fi
-  if [ "${LAB_INSTALLED_OPENSEARCH:-}" = "1" ]; then
-    if pkg_present opensearch; then pkgs+=(opensearch); fi
-    candidates+=(/etc/apt/sources.list.d/opensearch-2.x.list /usr/share/keyrings/opensearch-keyring.gpg)
-    dirs+=(/etc/opensearch /var/lib/opensearch /var/log/opensearch)
+  if pkg_present "${pkg}"; then
+    U_NOTES+=("${label} is installed, but not by this lab, so it is kept.")
+  else
+    U_NOTES+=("${label} is not installed.")
   fi
+  return 1
+}
+
+plan_uninstall_petclinic() {
+  u_add_proc petclinic "${APP_DIR}"
+  u_add_path "${APP_DIR}" "${BIN_DIR}/opentelemetry-javaagent.jar" \
+             "${WORK_DIR}/petclinic.log" "${WORK_DIR}/petclinic.pid" "${WORK_DIR}/student-baseline"
+  U_KEYS+=(APP_PORT)
+}
+
+plan_uninstall_prometheus() {
+  u_add_proc prometheus "${BIN_DIR}"
+  u_add_path "${BIN_DIR}"/prometheus-*.linux-* "${BIN_DIR}/prometheus" "${BIN_DIR}/promtool" \
+             "${WORK_DIR}/prom-data" "${WORK_DIR}/prometheus.yml" "${WORK_DIR}/prometheus.log" \
+             "${WORK_DIR}/prometheus.pid" /tmp/prometheus-*.linux-*.tar.gz
+  U_KEYS+=(PROM_PORT)
+}
+
+plan_uninstall_jaeger() {
+  u_add_proc jaeger "${BIN_DIR}"
+  u_add_path "${BIN_DIR}"/jaeger-*-linux-* "${BIN_DIR}/jaeger" "${WORK_DIR}/jaeger-config.yaml" \
+             "${WORK_DIR}/jaeger.log" "${WORK_DIR}/jaeger.pid" /tmp/jaeger-*-linux-*.tar.gz
+  U_KEYS+=(JAEGER_UI_PORT JAEGER_QUERY_GRPC_PORT JAEGER_OTLP_GRPC_PORT JAEGER_OTLP_HTTP_PORT)
+}
+
+plan_uninstall_grafana() {
+  if u_plan_apt_tool "Grafana" LAB_INSTALLED_GRAFANA grafana grafana-server; then
+    u_add_sudo_path /etc/apt/sources.list.d/grafana.list /etc/apt/keyrings/grafana.gpg \
+                    /etc/grafana /var/lib/grafana /var/log/grafana /etc/systemd/system/grafana-server.service.d
+    U_KEYS+=(GRAFANA_PORT)
+  fi
+}
+
+plan_uninstall_opensearch() {
+  if u_plan_apt_tool "OpenSearch" LAB_INSTALLED_OPENSEARCH opensearch opensearch; then
+    u_add_sudo_path /etc/apt/sources.list.d/opensearch-2.x.list /usr/share/keyrings/opensearch-keyring.gpg \
+                    /etc/opensearch /var/lib/opensearch /var/log/opensearch
+    U_KEYS+=(OPENSEARCH_PORT OPENSEARCH_TRANSPORT_PORT)
+  fi
+}
+
+plan_uninstall_otel_collector() {
+  # Debian package (service mode), if the lab installed it
   if [ "${LAB_INSTALLED_OTELCOL:-}" = "1" ]; then
-    if pkg_present otelcol-contrib; then pkgs+=(otelcol-contrib); fi
-    dirs+=(/etc/otelcol-contrib)
+    u_plan_apt_tool "The Collector package" LAB_INSTALLED_OTELCOL otelcol-contrib otelcol-contrib || true
+    u_add_sudo_path /etc/otelcol-contrib
+  elif pkg_present otelcol-contrib; then
+    U_NOTES+=("The otelcol-contrib package is installed, but not by this lab, so it is kept.")
   fi
-  for f in "${candidates[@]}"; do
-    if [ -e "${f}" ]; then files+=("${f}"); fi
+  # Plain process (binary mode)
+  u_add_proc otelcol "${BIN_DIR}"
+  u_add_path "${BIN_DIR}/otelcol-contrib" "${WORK_DIR}/otelcol-config.yaml" "${WORK_DIR}/otelcol.log" \
+             "${WORK_DIR}/otelcol.pid" /tmp/otelcol-contrib_*.deb /tmp/otelcol-contrib_*.tar.gz
+  U_KEYS+=(OTELCOL_RUN_MODE OTLP_GRPC_PORT OTLP_HTTP_PORT OTEL_PROM_EXPORTER_PORT)
+}
+
+uninstall_usage() {
+  cat << 'EOF'
+Usage: ./lab.sh uninstall <tool> [<tool> ...] [--yes]
+       ./lab.sh uninstall all [--yes]
+
+Tools:
+  petclinic        the app: PetClinic clone/build, OTel Java agent, app log, student baseline
+  prometheus       Prometheus binaries, data and config copy
+  grafana          Grafana package, its apt repo/key, config, data (dashboards!) and logs
+  jaeger           Jaeger binary and generated config (traces are in memory only)
+  opensearch       OpenSearch package, its apt repo/key, config, data (stored logs!) and logs
+  otel-collector   Collector package or binary, its config and logs
+  all              everything above, plus the whole workspace/ folder
+
+Every uninstall shows exactly what it will remove and asks for 'yes' first
+(--yes skips the question). Tools installed before the lab are never removed.
+
+Examples:
+  ./lab.sh uninstall grafana
+  ./lab.sh uninstall jaeger opensearch
+  ./lab.sh uninstall all
+EOF
+}
+
+# Show a path relative to the repo when it is inside it.
+u_show() { local p="$1"; echo "${p#"${REPO_ROOT}/"}"; }
+
+step_uninstall() {
+  local confirm="" all="" tools=() arg t i
+  for arg in "$@"; do
+    case "${arg}" in
+      --yes) confirm="--yes" ;;
+      all) all=1 ;;
+      collector|otelcol|otel-collector) tools+=(otel-collector) ;;
+      app) tools+=(petclinic) ;;
+      petclinic|prometheus|grafana|jaeger|opensearch) tools+=("${arg}") ;;
+      "") ;;
+      *) echo "Unknown tool: ${arg}"; echo ""; uninstall_usage; exit 1 ;;
+    esac
   done
-  local existing_dirs=()
-  for d in "${dirs[@]}"; do
-    if [ -e "${d}" ]; then existing_dirs+=("${d}"); fi
+  if [ -n "${all}" ]; then tools=("${UNINSTALL_TOOLS[@]}"); fi
+  if [ "${#tools[@]}" -eq 0 ]; then uninstall_usage; return 0; fi
+  # de-duplicate, keep order
+  local uniq=() seen=" "
+  for t in "${tools[@]}"; do
+    if [[ "${seen}" != *" ${t} "* ]]; then uniq+=("${t}"); seen+="${t} "; fi
+  done
+  tools=("${uniq[@]}")
+
+  for t in "${tools[@]}"; do
+    "plan_uninstall_${t//-/_}"
   done
 
-  echo "=== ./lab.sh uninstall will ==="
-  echo "  - stop all lab processes and services"
-  [ "${#pkgs[@]}" -gt 0 ]          && echo "  - purge apt packages        : ${pkgs[*]}"
-  [ "${#files[@]}" -gt 0 ]         && echo "  - remove apt repos and keys : ${files[*]}"
-  [ "${#existing_dirs[@]}" -gt 0 ] && echo "  - delete config/data/logs   : ${existing_dirs[*]}"
-  echo "  - delete ${WORK_DIR}"
-  echo "      (Prometheus/Jaeger/Collector binaries, PetClinic clone, Prometheus data, logs, lab state)"
-  echo "  - delete downloaded archives in /tmp"
-  echo "Kept: Java, git, curl/wget/gnupg and other apt prerequisites, ~/.m2 Maven cache, and any"
-  echo "      Grafana/OpenSearch/Collector that was already installed before the lab."
-  for p in grafana opensearch otelcol-contrib; do
-    if pkg_present "${p}" && [[ " ${pkgs[*]} " != *" ${p} "* ]]; then
-      echo "      -> ${p} is installed but was not installed by this lab, so it is kept."
-    fi
+  local label="${tools[*]}"
+  if [ -n "${all}" ]; then label="all"; fi
+  echo "=== ./lab.sh uninstall ${label} will ==="
+  local stop_list=()
+  for i in "${!U_PROCS[@]}"; do
+    if [ -f "${WORK_DIR}/${U_PROCS[$i]}.pid" ]; then stop_list+=("${U_PROCS[$i]}"); fi
   done
+  stop_list+=("${U_SERVICES[@]}")
+  if [ "${#stop_list[@]}" -gt 0 ]; then echo "  - stop: ${stop_list[*]}"; fi
+  if [ "${#U_PKGS[@]}" -gt 0 ]; then echo "  - purge apt packages: ${U_PKGS[*]}"; fi
+  if [ "${#U_SUDO_PATHS[@]}" -gt 0 ]; then
+    echo "  - delete system files (sudo):"
+    printf '      %s\n' "${U_SUDO_PATHS[@]}"
+  fi
+  if [ -n "${all}" ]; then
+    echo "  - delete the whole $(u_show "${WORK_DIR}")/ folder (binaries, PetClinic clone, data, logs, lab state)"
+    echo "  - delete the lab's downloaded archives in /tmp"
+  elif [ "${#U_PATHS[@]}" -gt 0 ]; then
+    echo "  - delete lab files:"
+    for i in "${U_PATHS[@]}"; do printf '      %s\n' "$(u_show "${i}")"; done
+  fi
+  for i in "${U_NOTES[@]}"; do echo "  Note: ${i}"; done
+  if [ -n "${all}" ]; then
+    echo "Kept: Java, git, curl/wget/gnupg and other apt prerequisites, and the ~/.m2 Maven cache."
+  fi
+
+  if [ "${#stop_list[@]}" -eq 0 ] && [ "${#U_PKGS[@]}" -eq 0 ] && [ "${#U_SUDO_PATHS[@]}" -eq 0 ] \
+     && [ "${#U_PATHS[@]}" -eq 0 ] && [ -z "${all}" ]; then
+    echo "  Nothing to remove."
+    return 0
+  fi
   echo ""
 
   if [ "${confirm}" != "--yes" ]; then
@@ -936,35 +1069,72 @@ step_uninstall() {
     fi
   fi
 
-  stop_all
+  for i in "${!U_PROCS[@]}"; do stop_pid "${U_PROCS[$i]}" "${U_PROC_OWNER[$i]}"; done
+  for t in "${U_SERVICES[@]}"; do stop_service "${t}"; done
 
-  if [ "${#pkgs[@]}" -gt 0 ]; then
-    echo "Purging ${pkgs[*]}..."
-    sudo apt-get purge -y "${pkgs[@]}"
+  if [ "${#U_PKGS[@]}" -gt 0 ]; then
+    echo "Purging ${U_PKGS[*]}..."
+    sudo apt-get purge -y "${U_PKGS[@]}"
   fi
-  if [ "${#files[@]}" -gt 0 ]; then
-    sudo rm -f "${files[@]}"
+  if [ "${#U_SUDO_PATHS[@]}" -gt 0 ]; then
+    sudo rm -rf "${U_SUDO_PATHS[@]}"
   fi
-  if [ "${#existing_dirs[@]}" -gt 0 ]; then
-    sudo rm -rf "${existing_dirs[@]}"
-  fi
-  if command -v systemctl >/dev/null 2>&1; then
-    sudo systemctl daemon-reload || true
+  if [ "${#U_PKGS[@]}" -gt 0 ] || [ "${#U_SUDO_PATHS[@]}" -gt 0 ]; then
+    if command -v systemctl >/dev/null 2>&1; then sudo systemctl daemon-reload || true; fi
   fi
 
-  rm -f /tmp/prometheus-*.linux-*.tar.gz /tmp/jaeger-*-linux-*.tar.gz \
-        /tmp/otelcol-contrib_*.deb /tmp/otelcol-contrib_*.tar.gz
+  # Lab files: only ever inside workspace/ or the lab's archives in /tmp.
+  for i in "${U_PATHS[@]}"; do
+    case "${i}" in
+      "${WORK_DIR}"/*|/tmp/prometheus-*|/tmp/jaeger-*|/tmp/otelcol-contrib_*) rm -rf "${i}" ;;
+      *) echo "Refusing to delete unexpected path: ${i}" ;;
+    esac
+  done
 
-  case "${WORK_DIR}" in
-    "${REPO_ROOT}/workspace") rm -rf "${WORK_DIR}" ;;
-    *) echo "Refusing to delete unexpected path: ${WORK_DIR}"; exit 1 ;;
-  esac
+  if [ -n "${all}" ]; then
+    case "${WORK_DIR}" in
+      "${REPO_ROOT}/workspace") rm -rf "${WORK_DIR}" ;;
+      *) echo "Refusing to delete unexpected path: ${WORK_DIR}"; exit 1 ;;
+    esac
+    echo "Uninstall complete."
+    next_step \
+      "Start the lab again from scratch (optional)" \
+      "./lab.sh install-all   (or one by one, starting with ./lab.sh clone-app)" \
+      "'./lab.sh status' shows every component as not installed until you reinstall"
+  else
+    local key
+    for key in "${U_KEYS[@]}"; do
+      grep -v "^${key}=" "${STATE_FILE}" > "${STATE_FILE}.tmp" || true
+      mv "${STATE_FILE}.tmp" "${STATE_FILE}"
+    done
+    echo "Uninstalled: ${tools[*]}"
+    next_step \
+      "Reinstall a tool whenever you need it" \
+      "./lab.sh help lists the install command for each tool (petclinic: ./lab.sh clone-app)" \
+      "'./lab.sh status' shows the removed tools as not installed"
+  fi
+}
 
-  echo "Uninstall complete."
+# ---------------------------------------------------------------------------
+# Install everything in one go
+# ---------------------------------------------------------------------------
+step_install_all() {
+  echo "Installing every tool, one after the other. You may be asked about ports and the OpenSearch password."
+  NEXT_STEP_QUIET=1
+  ( step_clone_app )
+  step_install_prometheus
+  step_install_grafana
+  install_jaeger
+  install_opensearch
+  step_install_otel_collector
+  echo ""
+  echo "All tools are installed."
+  step_status
+  NEXT_STEP_QUIET=""
   next_step \
-    "Start the lab again from scratch (optional)" \
-    "./lab.sh clone-app" \
-    "'./lab.sh status' shows every service as not installed until you reinstall"
+    "Hands-on: add the exporters and the Prometheus scrape job (see README, 'Hands-on tasks')" \
+    "Edit configs/otel-collector-config.yaml.starter and configs/prometheus.yml.starter, then './lab.sh reload-otel-collector', './lab.sh reload-prometheus' and './lab.sh run-petclinic'" \
+    "'./student-lab.sh check' reports metrics, traces and logs as OK"
 }
 
 case "${1:-help}" in
@@ -981,12 +1151,14 @@ case "${1:-help}" in
   run-petclinic) step_run_petclinic ;;
   status) step_status ;;
   stop) step_stop ;;
-  uninstall) step_uninstall "${2:-}" ;;
+  install-all) step_install_all ;;
+  uninstall) shift; step_uninstall "$@" ;;
   *)
     cat << 'EOF'
 Usage: ./lab.sh <command>
 
 Commands:
+  install-all               Install every tool below in one go (clone-app ... install-otel-collector)
   clone-app                 Clone spring-petclinic, build JAR, and download OTel Java agent
   install-prometheus        Install Prometheus binary and start it with the starter config
   reload-prometheus         Validate & restart Prometheus after editing prometheus.yml.starter
@@ -1000,7 +1172,9 @@ Commands:
   run-petclinic             Start spring-petclinic + OTel agent (default port 8081)
   status                    Check health and URLs of lab services
   stop                      Stop all lab processes/services (keeps everything installed)
-  uninstall [--yes]         Stop the lab and remove everything it installed (asks first)
+  uninstall <tool>... [--yes]  Remove one or more tools: petclinic, prometheus, grafana,
+                            jaeger, opensearch, otel-collector (asks first)
+  uninstall all [--yes]     Remove everything the lab installed, plus workspace/
 
 Ports:
   Every command checks its ports first. If a default port (e.g. 9090) is busy, it proposes

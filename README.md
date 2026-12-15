@@ -48,13 +48,25 @@ the lab moves it (see [Ports](#ports)).
 
 ## Quick start
 
+Install everything in one go:
+
+```bash
+./lab.sh install-all                # all of the install commands below, one after the other
+```
+
+or one tool at a time:
+
 ```bash
 ./lab.sh clone-app                  # build PetClinic + download the OTel Java agent
 ./lab.sh install-prometheus         # Prometheus (default :9090)
 ./lab.sh install-grafana            # Grafana (default :3000) + Prometheus data source + lab dashboard
 ./lab.sh install-jaeger-opensearch  # Jaeger UI (default :16686), OpenSearch (default :9200)
 ./lab.sh install-otel-collector     # Collector (default OTLP :4317 / :4318)
+```
 
+Then:
+
+```bash
 #   Hands-on: edit the two starter configs (see "Hands-on tasks" below), then:
 ./lab.sh reload-otel-collector
 ./lab.sh reload-prometheus
@@ -66,11 +78,15 @@ the lab moves it (see [Ports](#ports)).
 ./student-lab.sh baseline           # then: errors, cpu, log - watch them in Grafana
 ```
 
-When you are done: `./lab.sh stop` to stop everything, or `./lab.sh uninstall` to remove it.
+When you are done: `./lab.sh stop` to stop everything, `./lab.sh uninstall <tool>` to remove one
+tool, or `./lab.sh uninstall all` to remove everything.
 
 ## Step by step
 
 ### 1. Install the tools
+
+`./lab.sh install-all` runs steps 1 to 5 in order and stops at the first error. To install one
+tool at a time, run the commands yourself:
 
 | # | Command | Check it worked |
 |---|---|---|
@@ -196,6 +212,7 @@ Continue with port 9092? (yes/no): yes
 
 | Command | What it does |
 |---|---|
+| `./lab.sh install-all` | Runs every install command below in order: `clone-app`, `install-prometheus`, `install-grafana`, `install-jaeger`, `install-opensearch`, `install-otel-collector` |
 | `./lab.sh clone-app` | Clones and builds Spring PetClinic, downloads the OpenTelemetry Java agent |
 | `./lab.sh install-prometheus` | Downloads Prometheus 2.55.1 into `workspace/bin/` and starts it with the starter config |
 | `./lab.sh reload-prometheus` | Validates `configs/prometheus.yml.starter` with promtool and restarts Prometheus |
@@ -209,7 +226,8 @@ Continue with port 9092? (yes/no): yes
 | `./lab.sh run-petclinic` | Starts PetClinic with the OTel Java agent |
 | `./lab.sh status` | Every component: UP/DOWN, URL and port |
 | `./lab.sh stop` | Stops everything the lab started; keeps everything installed |
-| `./lab.sh uninstall [--yes]` | Stops the lab and removes everything it installed (asks first) |
+| `./lab.sh uninstall <tool>... [--yes]` | Removes one or more tools: `petclinic`, `prometheus`, `grafana`, `jaeger`, `opensearch`, `otel-collector` (asks first) |
+| `./lab.sh uninstall all [--yes]` | Removes everything the lab installed, plus the whole `workspace/` folder (asks first) |
 
 ### Environment variables for `lab.sh`
 
@@ -223,20 +241,30 @@ Continue with port 9092? (yes/no): yes
 ## Stopping, restarting and uninstalling
 
 ```bash
-./lab.sh stop              # stop everything, keep it installed
-./lab.sh uninstall         # show what will be removed, then ask you to type 'yes'
-./lab.sh uninstall --yes   # the same, without the question
+./lab.sh stop                          # stop everything, keep it installed
+./lab.sh uninstall grafana             # remove one tool
+./lab.sh uninstall jaeger opensearch   # remove several tools
+./lab.sh uninstall all                 # remove everything
+./lab.sh uninstall                     # list the tools you can remove
 ```
 
-`uninstall` removes:
+Every uninstall first lists exactly what it will stop and delete, then asks you to type `yes`.
+Add `--yes` to skip the question.
 
-- the Grafana, OpenSearch and Collector packages the lab installed, their apt repositories and
-  signing keys, and their config, data and log folders;
-- the whole `workspace/` folder: binaries, the PetClinic clone, Prometheus data and logs;
-- the archives downloaded to `/tmp`.
+| Tool | What `uninstall <tool>` removes |
+|---|---|
+| `petclinic` | The PetClinic clone and build, the OTel Java agent, the app log and the student baseline |
+| `prometheus` | Prometheus binaries, its data (all stored metrics) and its running config copy |
+| `grafana` | The Grafana package, its apt repository and key, its config, data (including dashboards you created) and logs |
+| `jaeger` | The Jaeger binary and its generated config. Traces are kept in memory only, so they are gone once Jaeger stops |
+| `opensearch` | The OpenSearch package, its apt repository and key, its config, data (all stored logs) and logs |
+| `otel-collector` | The Collector package and `/etc/otelcol-contrib`, or the binary in `workspace/bin/` |
+| `all` | All of the above, the whole `workspace/` folder, and the downloaded archives in `/tmp` |
 
-It keeps Java, git, curl and the other apt prerequisites, the Maven cache in `~/.m2`, and any
-Grafana, OpenSearch or Collector that was already installed before the lab.
+Each tool's saved ports are removed too, so a reinstall checks its ports again. Uninstall never
+removes Java, git, curl and the other apt prerequisites, the Maven cache in `~/.m2`, or a Grafana,
+OpenSearch or Collector that was installed before the lab. To install a tool again, run its install
+command (`./lab.sh clone-app` for `petclinic`).
 
 **After a reboot:** Grafana, OpenSearch and the Collector start again by themselves (systemd).
 Prometheus, Jaeger and PetClinic do not. Start them with `./lab.sh reload-prometheus`,
