@@ -1,173 +1,308 @@
-# Exercise 01 - Install the stack and wire up the configs by hand
+# Exercise 01 - Start the stack with Docker Compose and wire up the configs
 
-**Time:** about 45 minutes (plus download/build time)
-**You will:** install an observability stack from plain binaries, write the Prometheus scrape config
-and the OpenTelemetry Collector pipelines yourself, and start Spring PetClinic with the OTel Java agent.
+**Time:** about 60 minutes (plus download and build time the first time)
+**You will:** start an observability stack tool by tool with real `docker compose` commands, check
+each tool yourself, write the Prometheus scrape job and the OpenTelemetry Collector exporters, and
+learn to restart, reload, stop and remove containers.
 
 ```
- Spring PetClinic                OTel Collector                       Backends
- + OTel Java agent   --OTLP-->   receivers -> processors -> exporters
- (port APP_PORT)     :4318                                  |-- traces  --> Jaeger      :16686 (UI)
-                                                            |-- metrics --> :8889  <--scrape-- Prometheus :9090*
-                                                            '-- logs    --> workspace/logs/otel-logs.json
+ petclinic                        otel-collector                         Backends
+ Spring PetClinic                 receivers -> processors -> exporters
+ + OTel Java agent  --OTLP/HTTP-->            |-- traces  --> jaeger:4317          (UI localhost:16686)
+ (localhost:8081)   :4318                     |-- metrics --> :8889 <--scrape-- prometheus (localhost:9090) --> grafana (localhost:3000)
+                                              '-- logs    --> opensearch:9200      (localhost:9200)
 ```
-\* Prometheus uses the first free port from 9090, 9091, ... - `./lab.sh status` shows the real one.
 
-> Run every command from the lab folder. After each command `lab.sh` prints **NEXT STEP** - follow it.
+> Run every command from the lab folder (where `docker-compose.yml` is). On Windows, use the
+> Ubuntu (WSL) terminal.
 
 ---
 
-## Part 1 - Setup and install
+## Part 0 - Read the stack before you start it
+
+Everything the lab runs is described in one file: **`docker-compose.yml`**. Open it and find, for the
+`opensearch` service: its `image`, its `ports`, its `environment`, its `volumes` and its `mem_limit`.
 
 ```bash
-./lab.sh setup      # checks Java 17+, curl, tar, git; asks which port PetClinic should use
-./lab.sh install    # downloads Prometheus, otelcol-contrib, Jaeger, the OTel Java agent; clones + builds PetClinic
+cp .env.example .env              # laptop ports and versions; docker compose reads .env by itself
+docker compose config --services  # the services in the file
+docker compose config | less      # the file with every ${VARIABLE} from .env filled in (q to quit)
 ```
 
-- If port 8080 is taken (Jenkins, another app...), accept the suggested port or type your own.
-  To skip the question: `APP_PORT=8081 ./lab.sh setup`.
-- Everything lands in `workspace/` (ignored by git). Look around:
+**Question 0.1** - In `ports: "127.0.0.1:9200:9200"`, which number is the port on your laptop and
+which is the port inside the container? Why `127.0.0.1` and not `0.0.0.0`?
+
+**Question 0.2** - `opensearch-dashboards` is in the file, but not in `docker compose config --services`.
+Find the line that causes this.
+
+Before you start anything, check that the laptop ports are free (no output = free):
 
 ```bash
-ls workspace/bin                         # prometheus, promtool, otelcol-contrib, jaeger, opentelemetry-javaagent.jar
-cat workspace/.lab_state                 # your chosen ports and finished steps
+ss -ltn | grep -E ':(8081|9090|3000|16686|9200|8889) '
 ```
 
-**Question 1.1** - The Java agent is a single `.jar`. How does it get into the app without changing
-PetClinic's code? (Hint: look for `-javaagent` in `lab.sh`.)
+If a port is busy, change it in `.env` (for example `PROM_PORT=9091`). Only the laptop side
+changes: inside Docker the tools still talk to each other on their normal ports.
 
 ---
 
-## Part 2 - Prometheus: add the scrape job
+## Part 1 - Start the backends one by one
+
+For each tool: start it, check that its container is running, then check that it answers.
+
+### 1.1 OpenSearch (stores the logs)
 
 ```bash
-./lab.sh configs    # copies the starter files into workspace/configs/
+docker compose pull opensearch                  # download the image
+docker compose up -d opensearch                 # create and start the container (-d = in the background)
+docker compose ps                               # STATUS should be "Up"
+docker compose logs -f opensearch               # watch it start; Ctrl-C to stop watching
+curl -s 'http://localhost:9200/_cluster/health?pretty'
 ```
 
-Open **`workspace/configs/prometheus.yml`**. It has a `global` section and a `rule_files` entry,
-but `scrape_configs` is empty, so Prometheus would collect nothing.
+It takes 20 to 60 seconds. Ready when `"status"` is `"green"` (or `"yellow"`).
 
-PetClinic does not serve `/metrics` itself. The Java agent **pushes** metrics to the Collector,
-and the Collector's `prometheus` exporter **publishes** them at `http://localhost:8889/metrics`
-for Prometheus to **pull**.
+**Question 1.1** - `docker compose up` created a **volume** too. Find it with `docker volume ls`.
+What would you lose if you deleted it?
 
-Add one job under `scrape_configs:` that:
+### 1.2 Jaeger (stores the traces)
 
-1. is named `otel-collector`
-2. scrapes the static target `localhost:8889`
-3. sets `honor_labels: true`
-
-Why `honor_labels: true`? The Collector already labels every series with `job="petclinic"`
-(taken from `OTEL_SERVICE_NAME`). Without `honor_labels`, Prometheus overwrites it with its own
-job name (`otel-collector`) and moves the original to `exported_job`. Every query in this lab
-filters on `job="petclinic"`.
-
-<details>
-<summary>Stuck? Show the solution</summary>
-
-```yaml
-scrape_configs:
-  - job_name: "otel-collector"
-    honor_labels: true
-    static_configs:
-      - targets: ["localhost:8889"]
+```bash
+docker compose up -d jaeger
+docker compose ps jaeger
+curl -s -o /dev/null -w '%{http_code}\n' http://localhost:16686/     # 200
 ```
-Indentation matters: `- job_name` sits two spaces under `scrape_configs:`.
-</details>
+
+Open http://localhost:16686. Jaeger has no services yet: nothing sends it traces.
+
+**Question 1.2** - Jaeger's config is `configs/jaeger-config.yaml`, mounted into the container.
+Find the mount in `docker-compose.yml`. Where does Jaeger keep traces, and what happens to them
+when the container restarts?
+
+### 1.3 Prometheus (stores the metrics)
+
+Validate the config **before** you start Prometheus. `promtool` comes with the Prometheus image:
+
+```bash
+docker compose run --rm --no-deps --entrypoint promtool prometheus check config /etc/lab/prometheus.yml.starter
+docker compose up -d prometheus
+curl -s http://localhost:9090/-/ready                                   # "Prometheus Server is Ready."
+```
+
+Open http://localhost:9090/targets: only Prometheus scrapes itself so far.
+
+**Question 1.3** - `docker compose run --rm` started a second, temporary container from the same
+image. What does `--rm` do, and why `--no-deps`?
+
+### 1.4 Grafana (dashboards)
+
+```bash
+docker compose up -d grafana
+curl -s http://localhost:3000/api/health                               # "database": "ok"
+```
+
+Open http://localhost:3000 (login `admin` / `admin`). The data sources and the **SRE Lab**
+dashboard folder are already there: they come from `grafana/provisioning/`. The dashboard is
+empty for now.
+
+**Question 1.4** - You started only Grafana, but `docker compose ps` shows Prometheus running too.
+Find the reason in `docker-compose.yml`.
 
 ---
 
-## Part 3 - OTel Collector: wire up the pipelines
+## Part 2 - The OpenTelemetry Collector
 
-Open **`workspace/configs/otel-collector-config.yaml`**. It declares:
+### 2.1 Start it with the starter config
 
-| Section | Component | What it does |
+```bash
+docker compose run --rm --no-deps otel-collector validate --config=/etc/lab/otel-collector-config.yaml.starter
+docker compose up -d otel-collector
+docker compose logs otel-collector | tail -n 5          # "Everything is ready. Begin running and processing data."
+```
+
+### 2.2 Build and start PetClinic
+
+PetClinic is built from source by `app/Dockerfile`, which also adds the OpenTelemetry Java agent.
+Read the Dockerfile first, then:
+
+```bash
+docker compose build petclinic          # 5-10 minutes the first time; cached afterwards
+docker compose up -d petclinic
+docker compose logs -f petclinic        # wait for "Started PetClinicApplication"; Ctrl-C
+```
+
+Open http://localhost:8081 and click around (Find owners, Veterinarians).
+
+**Question 2.1** - Find the `OTEL_*` variables of the `petclinic` service in `docker-compose.yml`.
+Where does the agent send its data, and why is the address `otel-collector` and not `localhost`?
+
+**Question 2.2** - The starter Collector only has the `debug` exporter. Run
+`docker compose logs --tail 30 otel-collector`. What do you see, and where else does this data go?
+(Answer: nowhere yet.)
+
+### 2.3 Hands-on: add the exporters
+
+Open **`configs/otel-collector-config.yaml.starter`** on your laptop. At the `HANDS-ON TASK`
+comment, add three exporters and add each one to its pipeline (keep `debug`):
+
+| Signal | Exporter | Settings |
 |---|---|---|
-| receivers | `otlp` | Listens for OTLP on 127.0.0.1:4317 (gRPC) and :4318 (HTTP) |
-| processors | `memory_limiter` | Refuses data before the Collector runs out of memory |
-| exporters | `otlp_grpc/jaeger` | Sends traces to Jaeger on 127.0.0.1:14317, batched by its `sending_queue` |
-| exporters | `prometheus` | Serves metrics on 127.0.0.1:8889 for Prometheus to scrape |
-| exporters | `file/logs` | Writes logs as JSON lines to `workspace/logs/otel-logs.json` |
-| exporters | `debug` | Prints a summary of each batch into `workspace/logs/otelcol.log` |
+| metrics | `prometheus` | `endpoint: 0.0.0.0:8889` (Prometheus will scrape it) |
+| traces | `otlp/jaeger` | `endpoint: jaeger:4317`, `tls: insecure: true` |
+| logs | `opensearch` | `http: endpoint: http://opensearch:9200` |
 
-Declaring a component does **not** run it. Only components used in a pipeline under
-`service.pipelines` are started. Add three pipelines:
+Validate, then restart the Collector so it reads the new file:
 
-| Pipeline | receivers | processors | exporters |
-|---|---|---|---|
-| `traces` | `otlp` | `memory_limiter` | `otlp_grpc/jaeger`, `debug` |
-| `metrics` | `otlp` | `memory_limiter` | `prometheus` |
-| `logs` | `otlp` | `memory_limiter` | `file/logs` |
+```bash
+docker compose run --rm --no-deps otel-collector validate --config=/etc/lab/otel-collector-config.yaml.starter
+docker compose restart otel-collector
+docker compose ps otel-collector        # must stay "Up", not "Restarting"
+docker compose logs --tail 20 otel-collector
+```
 
-The names in a pipeline must match the declared names exactly, including the part after `/`.
+If the validation fails, the error names the problem, for example:
+`service::pipelines::traces: references exporter "otlp/jaeger" which is not configured` means the
+name in the pipeline doesn't match a declared exporter.
 
 <details>
 <summary>Stuck? Show the solution</summary>
 
 ```yaml
+exporters:
+  debug:
+    verbosity: detailed
+  prometheus:
+    endpoint: 0.0.0.0:8889
+  otlp/jaeger:
+    endpoint: jaeger:4317
+    tls:
+      insecure: true
+  opensearch:
+    http:
+      endpoint: http://opensearch:9200
+
 service:
   pipelines:
     traces:
       receivers: [otlp]
-      processors: [memory_limiter]
-      exporters: [otlp_grpc/jaeger, debug]
+      processors: [batch]
+      exporters: [debug, otlp/jaeger]
     metrics:
       receivers: [otlp]
-      processors: [memory_limiter]
-      exporters: [prometheus]
+      processors: [batch]
+      exporters: [debug, prometheus]
     logs:
       receivers: [otlp]
-      processors: [memory_limiter]
-      exporters: [file/logs]
+      processors: [batch]
+      exporters: [debug, opensearch]
 ```
 </details>
 
-**Question 3.1** - One receiver feeds three pipelines. How does the Collector know which data goes where?
-
-**Question 3.2** - What would you add to the `metrics` pipeline to also see metric batches in `otelcol.log`?
-
----
-
-## Part 4 - Review the Java agent settings
-
-Open **`workspace/configs/petclinic-otel.env`** (no edits required). Find the answers:
-
-| Question | Variable |
-|---|---|
-| Which port will PetClinic use? | `APP_PORT` (filled in from `./lab.sh setup`) |
-| What service name appears in Jaeger and as `job` in Prometheus? | `OTEL_SERVICE_NAME` |
-| Where does the agent send telemetry, and over which protocol? | `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_PROTOCOL` |
-| How often are metrics pushed? | `OTEL_METRIC_EXPORT_INTERVAL` (ms) |
-
-**Question 4.1** - If you changed the endpoint to port `4317` but kept `http/protobuf`, what would break? Why?
+**Question 2.3** - One `otlp` receiver feeds three pipelines. How does the Collector know which
+data goes to which pipeline?
 
 ---
 
-## Part 5 - Validate and start
+## Part 3 - Hands-on: Prometheus scrape job
+
+PetClinic does not serve metrics to Prometheus itself. The agent **pushes** metrics to the
+Collector, and the Collector's `prometheus` exporter **publishes** them on port 8889 for Prometheus
+to **pull**. Check that the exporter works:
 
 ```bash
-./lab.sh check      # promtool check config + otelcol-contrib validate + a few lab-specific checks
-./lab.sh start      # starts Jaeger, the Collector, Prometheus, then PetClinic (with the agent)
+curl -s http://localhost:8889/metrics | grep -m 3 http_server_request
 ```
 
-`check` must be all `[ok]` before `start` will run. Common errors:
+Open **`configs/prometheus.yml.starter`** and add a job under `scrape_configs:` that:
 
-| Message | Cause | Fix |
-|---|---|---|
-| `service must have at least one pipeline` | No pipelines yet | Part 3 |
-| `references exporter "otlp/jaeger" which is not configured` | Name typo in a pipeline | Use the exact declared name, e.g. `otlp_grpc/jaeger` |
-| `yaml: line N: did not find expected key` | Indentation | Use spaces, keep siblings aligned |
-| `no scrape target for the Collector at localhost:8889` | Missing job | Part 2 |
-| `set honor_labels: true` | Missing flag | Part 2 |
-| `Port NNNN ... already in use` | Another program owns the port | Stop it (`ss -ltnp 'sport = :NNNN'` shows the owner) |
+1. is named `otel-collector`
+2. scrapes the static target `otel-collector:8889`
+3. sets `honor_labels: true`
 
-When `start` finishes, open the three UIs it prints and confirm:
+Why `honor_labels: true`? The Collector labels every series with `job="spring-petclinic"` (from
+`OTEL_SERVICE_NAME`). Without it, Prometheus overwrites that label with its own job name and moves
+the original to `exported_job`. Every query in this lab filters on `job="spring-petclinic"`.
 
-- [ ] PetClinic loads at `http://localhost:<APP_PORT>/`
-- [ ] Prometheus **Status > Target health** shows `otel-collector` as **UP**
-- [ ] Jaeger lists the service **petclinic** (click around PetClinic first)
+Validate, then tell Prometheus to reload its config (no restart needed):
 
-Something wrong? `./lab.sh logs otelcol` (or `app`, `prometheus`, `jaeger`) shows the live log.
-After editing a config, apply it with `./lab.sh reload`.
+```bash
+docker compose run --rm --no-deps --entrypoint promtool prometheus check config /etc/lab/prometheus.yml.starter
+curl -X POST http://localhost:9090/-/reload
+```
+
+<details>
+<summary>Stuck? Show the solution</summary>
+
+```yaml
+  - job_name: "otel-collector"
+    honor_labels: true
+    static_configs:
+      - targets: ["otel-collector:8889"]
+```
+Indentation matters: `- job_name` lines up with the existing `- job_name: "prometheus"`.
+</details>
+
+**Question 3.1** - The reload works because Prometheus runs with `--web.enable-lifecycle`. Find it
+in `docker-compose.yml`. What else could you do to reload it without that flag?
+
+---
+
+## Part 4 - Check every signal
+
+Click around PetClinic for a minute, then:
+
+- [ ] Prometheus http://localhost:9090/targets shows `otel-collector` as **UP**
+- [ ] Prometheus query `http_server_request_duration_seconds_count{job="spring-petclinic"}` returns data
+- [ ] Jaeger http://localhost:16686 lists the service **spring-petclinic**
+- [ ] OpenSearch has log records: `curl -s 'http://localhost:9200/ss4o_logs-*/_count'`
+- [ ] Grafana dashboard http://localhost:3000/d/petclinic-red shows data
+
+Or let the script check all of it: `./student-lab.sh check`.
+
+---
+
+## Part 5 - Operate the stack
+
+Try each command and watch `docker compose ps` after it.
+
+| Task | Command |
+|---|---|
+| See what runs, and the ports | `docker compose ps` |
+| Memory and CPU per container | `docker stats --no-stream` |
+| A tool's log | `docker compose logs -f grafana` |
+| Restart one tool | `docker compose restart grafana` |
+| Stop everything, keep containers and data | `docker compose --profile dashboards stop` |
+| Start it all again | `docker compose start` |
+| Optional: OpenSearch Dashboards (a UI for the logs) | `docker compose up -d opensearch-dashboards`, then http://localhost:5601 |
+| Images the lab uses | `docker compose images` |
+
+Remove one tool completely (Grafana as an example):
+
+```bash
+docker compose rm -s -f grafana                 # stop and remove the container
+docker volume rm sre-otel-lab_grafana-data      # remove its stored data (dashboards you created!)
+docker image rm grafana/grafana:13.4.0          # remove the image
+docker compose up -d grafana                    # bring it back: a fresh Grafana
+```
+
+Remove the whole lab (all containers, the network, all stored data and all images):
+
+```bash
+docker compose --profile dashboards down --volumes --rmi all
+```
+
+**Question 5.1** - Without `--profile dashboards`, `docker compose stop` leaves
+`opensearch-dashboards` running. Why?
+
+**Question 5.2** - After `docker compose restart grafana`, are the dashboards you created still
+there? After `docker volume rm sre-otel-lab_grafana-data`? Why?
+
+**Question 5.3** - Restart your laptop (or Docker Desktop). Which containers come back by
+themselves? Find the setting in `docker-compose.yml`.
+
+> **Shortcut:** `./lab.sh` runs the same commands for you, plus port checks (it proposes a free port
+> and saves it in `.env`) and readiness checks: `./lab.sh up`, `./lab.sh status`,
+> `./lab.sh reload-otel-collector`, `./lab.sh reload-prometheus`, `./lab.sh uninstall <tool>`.
+> Use it once you know what it does.
 
 **Next:** [Exercise 02 - RED metrics, traces, logs and alerts](02-red-traces-logs-alerts.md)

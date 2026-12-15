@@ -3,7 +3,7 @@
 #
 # Every command explains what it is about to do and why, does it, measures the result
 # (Prometheus, Jaeger, OpenSearch, the app's container log), then asks questions to think about.
-# It reads the lab's ports from .env (written by ./lab.sh), so moved ports are handled.
+# It reads the lab's ports from .env (a copy of .env.example), so moved ports are handled.
 # Run with no arguments for the suggested order.
 set -euo pipefail
 
@@ -214,7 +214,7 @@ app_container() { compose ps -q --status running petclinic 2>/dev/null | head -n
 
 require_app() {
   if [ -z "$(app_container)" ] || [ "$(http_probe "${APP_URL}/" | cut -d' ' -f1)" != "200" ]; then
-    bad "spring-petclinic is not running on ${APP_URL}. Start the lab with ./lab.sh up"
+    bad "spring-petclinic is not running on ${APP_URL}. Start it: docker compose up -d petclinic"
     exit 1
   fi
 }
@@ -281,12 +281,16 @@ Grafana ${GRAFANA_URL}/api/health
 Jaeger ${JAEGER_URL}/
 OpenSearch ${OPENSEARCH_URL}/
 EOF
-  local cstate
-  cstate="$(docker inspect -f '{{.State.Status}} (restarts: {{.RestartCount}})' "$(compose ps -a -q otel-collector 2>/dev/null | head -n 1)" 2>/dev/null || echo "not created")"
+  local cstate cid
+  cid="$(compose ps -a -q otel-collector 2>/dev/null | head -n 1)"
+  cstate="not created"
+  if [ -n "$cid" ]; then
+    cstate="$(docker inspect -f '{{.State.Status}} (restarts: {{.RestartCount}})' "$cid" 2>/dev/null || echo "unknown")"
+  fi
   case "$cstate" in
     "running (restarts: 0)") ok "OTel Collector container: ${cstate}" ;;
-    running*)                warn "OTel Collector container: ${cstate}. It restarted: see ./lab.sh logs otel-collector" ;;
-    *)                       bad "OTel Collector container: ${cstate}. See ./lab.sh logs otel-collector" ;;
+    running*)                warn "OTel Collector container: ${cstate}. It restarted: see docker compose logs otel-collector" ;;
+    *)                       bad "OTel Collector container: ${cstate}. See docker compose logs otel-collector" ;;
   esac
 
   step "2. Are metrics from ${SVC} reaching Prometheus?"
@@ -300,11 +304,11 @@ EOF
     if is_num "$any"; then
       warn "HTTP metrics exist, but not with job=\"${SVC}\"."
       warn "Add 'honor_labels: true' to the otel-collector job in configs/prometheus.yml.starter,"
-      warn "so Prometheus keeps the job label the Collector sets. Then: ./lab.sh reload-prometheus"
+      warn "so Prometheus keeps the job label the Collector sets. Then: curl -X POST ${PROM_URL}/-/reload"
     else
       bad "No HTTP metrics in Prometheus yet. Two hands-on tasks feed them:"
-      printf '      a) Collector: a prometheus exporter on 0.0.0.0:8889 in the metrics pipeline (./lab.sh reload-otel-collector)\n'
-      printf '      b) Prometheus: a scrape job for otel-collector:8889 with honor_labels: true (./lab.sh reload-prometheus)\n'
+      printf '      a) Collector: a prometheus exporter on 0.0.0.0:8889 in the metrics pipeline (docker compose restart otel-collector)\n'
+      printf '      b) Prometheus: a scrape job for otel-collector:8889 with honor_labels: true (curl -X POST %s/-/reload)\n' "$PROM_URL"
       printf '     Prometheus targets page: %s/targets\n' "$PROM_URL"
     fi
   fi
@@ -316,7 +320,7 @@ EOF
     ok "Jaeger knows the service ${SVC}"
   else
     bad "Jaeger has no traces from ${SVC}. Hands-on task: an OTLP exporter to Jaeger (jaeger:4317,"
-    printf '     tls insecure) in the Collector traces pipeline, then ./lab.sh reload-otel-collector\n'
+    printf '     tls insecure) in the Collector traces pipeline, then docker compose restart otel-collector\n'
   fi
 
   step "4. Are logs from ${SVC} reaching OpenSearch?"
@@ -326,7 +330,7 @@ EOF
     ok "OpenSearch has ${docs} log records in ${LOG_INDEX}"
   else
     bad "No log records in OpenSearch (${LOG_INDEX}). Hands-on task: an opensearch exporter"
-    printf '     (http://opensearch:9200) in the Collector logs pipeline, then ./lab.sh reload-otel-collector\n'
+    printf '     (http://opensearch:9200) in the Collector logs pipeline, then docker compose restart otel-collector\n'
     printf '     Indices so far: %s/_cat/indices?v\n' "$OPENSEARCH_URL"
   fi
 

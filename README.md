@@ -5,13 +5,13 @@ Everything runs in Docker, so every student gets the same versions on Ubuntu or 
 the OpenTelemetry Collector to Prometheus, Jaeger and OpenSearch and add the Prometheus scrape job.
 Then you create errors and traffic spikes and investigate them with metrics, traces and logs.
 
-Two scripts do the plumbing:
+You run the real `docker compose` commands yourself, tool by tool:
+[Exercise 01](exercises/01-install-and-configs.md) walks you through them. Two scripts help:
 
-- **`lab.sh`** starts, stops and uninstalls the stack (a wrapper around `docker compose`). It checks
-  free ports and validates your configs before every (re)start, and it prints the **NEXT STEP**
-  after every command.
 - **`student-lab.sh`** runs the exercises: baseline traffic, an error burst, a traffic spike, and
   following one request from its log line to its trace.
+- **`lab.sh`** (optional) is a shortcut for the same `docker compose` commands, with port checks,
+  config validation and readiness checks. Use it once you know what it does.
 
 ```
  petclinic                        otel-collector                         Backends
@@ -48,20 +48,33 @@ Check: `docker compose version` prints v2 or newer, and `docker run --rm hello-w
 
 ## Quick start
 
+Follow [Exercise 01](exercises/01-install-and-configs.md) for the full walkthrough, with checks and
+questions at every step. In short:
+
 ```bash
 git clone -b sre-otel-observability-hands-on https://github.com/dharsanv-guhateh/sre-otel-observability-lab.git
 cd sre-otel-observability-lab
+cp .env.example .env                       # laptop ports and versions
 
-./lab.sh up                     # first time: downloads images and builds PetClinic (5-10 minutes)
-./lab.sh status                 # every tool, its state and URL
+# Backends, one by one
+docker compose up -d opensearch
+docker compose up -d jaeger
+docker compose run --rm --no-deps --entrypoint promtool prometheus check config /etc/lab/prometheus.yml.starter
+docker compose up -d prometheus
+docker compose up -d grafana
+
+# Collector and the app
+docker compose run --rm --no-deps otel-collector validate --config=/etc/lab/otel-collector-config.yaml.starter
+docker compose up -d otel-collector
+docker compose build petclinic             # first time: 5-10 minutes
+docker compose up -d petclinic
+
+docker compose ps                          # every container should be "Up"
 ```
 
-Then do the hands-on tasks (next section), and:
+Then do the hands-on tasks (next section), and check every signal:
 
 ```bash
-./lab.sh reload-otel-collector  # after editing configs/otel-collector-config.yaml.starter
-./lab.sh reload-prometheus      # after editing configs/prometheus.yml.starter
-
 ./student-lab.sh check          # is telemetry flowing? tells you what is missing
 ./student-lab.sh baseline       # then: log, errors, cpu - watch them in Grafana
 ```
@@ -74,16 +87,14 @@ Then do the hands-on tasks (next section), and:
 | Jaeger | http://localhost:16686 | - |
 | OpenSearch | http://localhost:9200 | - |
 
-If a port was busy, the lab moved it: `./lab.sh status` shows the real URLs.
-
-When you are done: `./lab.sh stop` (keeps everything), or `./lab.sh uninstall all` (removes everything).
+When you are done: `docker compose --profile dashboards stop` (keeps everything), or
+`docker compose --profile dashboards down --volumes --rmi all` (removes everything).
 
 ## Hands-on tasks: wire up the pipelines
 
 Your configs live in `configs/` and are mounted into the containers, so you edit them on your
-laptop with any editor. `lab.sh` validates them with the real tools (`otelcol-contrib validate`,
-`promtool`) before it restarts anything. If a config is invalid, it shows the error and the old
-config keeps running.
+laptop with any editor. Always validate a config with the real tool (`otelcol-contrib validate`,
+`promtool`) before you restart: a Collector with an invalid config exits and keeps restarting.
 
 **a) Collector: `configs/otel-collector-config.yaml.starter`.** At the `HANDS-ON TASK` comment, add:
 
@@ -93,10 +104,12 @@ config keeps running.
 | traces | `otlp` to Jaeger | `jaeger:4317`, without TLS (`tls: insecure: true`) |
 | logs | `opensearch` | `http://opensearch:9200` (no login in this lab) |
 
-Add each exporter to its pipeline, keep `debug`, then:
+Add each exporter to its pipeline, keep `debug`, then validate and restart the Collector:
 
 ```bash
-./lab.sh reload-otel-collector
+docker compose run --rm --no-deps otel-collector validate --config=/etc/lab/otel-collector-config.yaml.starter
+docker compose restart otel-collector
+docker compose ps otel-collector        # must stay "Up", not "Restarting"
 ```
 
 **b) Prometheus: `configs/prometheus.yml.starter`.** Prometheus *pulls* metrics, so it must scrape
@@ -104,14 +117,15 @@ the Collector's exporter. Add a job named `otel-collector` with target `otel-col
 `honor_labels: true`, so Prometheus keeps the `job="spring-petclinic"` label that the Collector sets.
 
 ```bash
-./lab.sh reload-prometheus
+docker compose run --rm --no-deps --entrypoint promtool prometheus check config /etc/lab/prometheus.yml.starter
+curl -X POST http://localhost:9090/-/reload
 ```
 
 Check: http://localhost:9090/targets shows the `otel-collector` job as UP, and
 `./student-lab.sh check` reports metrics, traces and logs as OK.
 
 Tip: the Collector prints every record it receives (the `debug` exporter):
-`./lab.sh logs otel-collector`.
+`docker compose logs -f otel-collector`.
 
 ## Exercises: create errors and spikes, watch them in Grafana
 
@@ -151,32 +165,54 @@ unknown owner (500), `/owners/abc` is an invalid id (400), and any unknown page 
 
 ## Commands
 
+### Docker Compose (what you run in the exercises)
+
+| Task | Command |
+|---|---|
+| Start one tool | `docker compose up -d <service>` (Grafana also starts Prometheus, PetClinic also starts the Collector) |
+| Build the app image | `docker compose build petclinic` |
+| What runs, and the ports | `docker compose ps` |
+| A tool's log | `docker compose logs -f <service>` |
+| Memory and CPU | `docker stats --no-stream` |
+| Validate the Collector config | `docker compose run --rm --no-deps otel-collector validate --config=/etc/lab/otel-collector-config.yaml.starter` |
+| Validate the Prometheus config | `docker compose run --rm --no-deps --entrypoint promtool prometheus check config /etc/lab/prometheus.yml.starter` |
+| Apply a Collector config change | `docker compose restart otel-collector` |
+| Apply a Prometheus config change | `curl -X POST http://localhost:9090/-/reload` |
+| Restart one tool | `docker compose restart <service>` |
+| Stop everything, keep containers and data | `docker compose --profile dashboards stop` |
+| Start it all again | `docker compose start` |
+| Optional OpenSearch Dashboards | `docker compose up -d opensearch-dashboards` (http://localhost:5601, about 260 MB more memory) |
+| Remove one tool | `docker compose rm -s -f <service>`, then `docker volume rm sre-otel-lab_<service>-data` (Prometheus, Grafana, OpenSearch only) and `docker image rm <image>` (`docker compose images` lists them) |
+| Remove everything | `docker compose --profile dashboards down --volumes --rmi all` |
+
+Services: `petclinic`, `otel-collector`, `prometheus`, `grafana`, `jaeger`, `opensearch`, and the
+optional `opensearch-dashboards`. The `--profile dashboards` flag is needed in `stop` and `down`
+because that service is in an optional profile: without the flag, Compose leaves it alone.
+
+### `lab.sh` (optional shortcut)
+
 | Command | What it does |
 |---|---|
-| `./lab.sh up` | Starts the whole lab (alias: `install-all`). Checks Docker, free ports and both configs first, then waits until every tool answers |
-| `./lab.sh up <tool>...` | Starts only some tools, plus what they need (Grafana starts Prometheus, PetClinic starts the Collector) |
-| `./lab.sh stop [tool...]` | Stops everything, or some tools. Containers and stored data are kept |
-| `./lab.sh restart <tool>...` | Restarts tools |
-| `./lab.sh reload-otel-collector` | Validates `configs/otel-collector-config.yaml.starter`, then restarts the Collector and checks that it stays up |
-| `./lab.sh reload-prometheus` | Validates `configs/prometheus.yml.starter` with promtool, then reloads Prometheus |
+| `./lab.sh up [tool...]` | Checks Docker, free ports (proposes a free one and saves it in `.env`) and the configs, runs `docker compose up -d`, then waits until each tool answers |
+| `./lab.sh stop [tool...]` | `docker compose stop` |
+| `./lab.sh restart <tool>...` | `docker compose restart`, then waits until the tools answer |
+| `./lab.sh reload-otel-collector` | Validates the Collector config, restarts the Collector and checks that it stays up |
+| `./lab.sh reload-prometheus` | Validates the Prometheus config and reloads it |
 | `./lab.sh status` | Every tool: container state, HTTP check, URL, and memory used |
-| `./lab.sh logs <tool>` | Follows a tool's logs (Ctrl-C to quit) |
-| `./lab.sh uninstall <tool>... [--yes]` | Removes tools: container, stored data and image (asks first) |
+| `./lab.sh logs <tool>` | `docker compose logs -f` |
+| `./lab.sh uninstall <tool>... [--yes]` | Removes tools: container, stored data and image (lists them and asks first) |
 | `./lab.sh uninstall all [--yes]` | Removes the whole lab from Docker, plus `.env` (asks first) |
 
-Tools: `petclinic` (or `app`), `otel-collector` (or `collector`), `prometheus`, `grafana`, `jaeger`,
-`opensearch`, and the optional `opensearch-dashboards` (or `dashboards`): a full UI for the logs on
-http://localhost:5601. It needs about 260 MB more memory, so `./lab.sh up` leaves it out; start it
-with `./lab.sh up dashboards`.
-
-You can use plain `docker compose` too (`docker compose ps`, `docker compose logs petclinic`...).
-`lab.sh` adds the port checks, config validation and readiness checks.
+Tool names for `lab.sh` are the service names; `app`, `collector` and `dashboards` work too.
 
 ## Ports
 
-Ports on your laptop are set in `.env`, which `lab.sh` creates from `.env.example` on first use.
-Before starting a tool, `lab.sh` checks its port. If it is busy, it shows what is using it and
-proposes the next free one:
+Ports on your laptop are set in `.env` (a copy of `.env.example`). Docker Compose reads it by
+itself. If a port is busy, `docker compose up` fails with `port is already allocated` or
+`address already in use`. Find what uses it with `ss -ltnp | grep :9090`, then either stop that
+program or change the port in `.env` (for example `PROM_PORT=9091`) and run the command again.
+
+`./lab.sh up` does this for you: it checks each port first and proposes the next free one:
 
 ```
 [ports] Prometheus: port 9090 is already in use by prometheus (pid 1234).
@@ -187,7 +223,7 @@ Continue with port 9092? (yes/no): yes
 [ports] Prometheus will use port 9092 (saved in .env).
 ```
 
-- The choice is saved in `.env` and used by every later command and by `student-lab.sh`.
+- The choice is saved in `.env` and used by every later command, by `docker compose` and by `student-lab.sh`.
 - `LAB_AUTO_YES=1 ./lab.sh up` accepts the proposed ports without asking.
 - Only the laptop side moves. Inside Docker the ports stay the same, so your configs never change.
 
@@ -207,16 +243,19 @@ Jaeger and OpenSearch have no login.
 ## Stopping and uninstalling
 
 ```bash
-./lab.sh stop                          # stop everything, keep containers and data
-./lab.sh up                            # start again; your data is still there
-./lab.sh uninstall grafana             # remove one tool
-./lab.sh uninstall jaeger opensearch   # remove several tools
-./lab.sh uninstall all                 # remove everything
-./lab.sh uninstall                     # list the tools you can remove
+docker compose --profile dashboards stop          # stop everything, keep containers and data
+docker compose start                              # start again; your data is still there
+
+docker compose rm -s -f grafana                   # remove one tool's container
+docker volume rm sre-otel-lab_grafana-data        # ...and its stored data
+docker image rm grafana/grafana:13.4.0            # ...and its image
+
+docker compose --profile dashboards down --volumes --rmi all   # remove everything
 ```
 
-Every uninstall first lists exactly what it will remove (containers, volumes, images), then asks you
-to type `yes`. Add `--yes` to skip the question. Your files in `configs/` are never removed.
+With `lab.sh`: `./lab.sh stop`, `./lab.sh uninstall grafana`, `./lab.sh uninstall all`. It lists
+exactly what it will remove and asks you to type `yes` (`--yes` skips the question). Nothing
+removes your files in `configs/`.
 
 | Tool | Stored data removed with it |
 |---|---|
@@ -225,14 +264,14 @@ to type `yes`. Add `--yes` to skip the question. Your files in `configs/` are ne
 | `opensearch` | Volume `opensearch-data`: all stored logs |
 | `jaeger` | Nothing: traces are kept in memory only (up to 10,000), so they are gone when Jaeger stops |
 | `petclinic`, `otel-collector`, `opensearch-dashboards` | Nothing stored |
-| `all` | Every container, volume and image of the lab, the network, and `.env` |
+| everything (`down --volumes --rmi all`) | Every container, volume and image of the lab, and the network. `./lab.sh uninstall all` also deletes `.env` |
 
-`uninstall all` keeps Docker's build cache (the Maven downloads), so a rebuild is faster;
+Removing everything keeps Docker's build cache (the Maven downloads), so a rebuild is faster;
 `docker builder prune` frees it.
 
 **After a reboot**, or when Docker Desktop starts again, the containers that were running start
-again by themselves (`restart: unless-stopped`). Containers you stopped with `./lab.sh stop` stay
-stopped until `./lab.sh up`.
+again by themselves (`restart: unless-stopped`). Containers you stopped with `docker compose stop` stay
+stopped until `docker compose start`.
 
 ## Repository layout
 
@@ -252,7 +291,9 @@ stopped until `./lab.sh up`.
 ├── grafana/
 │   ├── provisioning/                       # Data sources (Prometheus, OpenSearch) and the dashboard folder
 │   └── dashboards/petclinic-red.json       # RED + JVM dashboard
-└── exercises/                              # Written exercises
+└── exercises/
+    ├── 01-install-and-configs.md           # Start the stack tool by tool, wire up the configs
+    └── 02-red-traces-logs-alerts.md        # RED metrics, traces, logs, alerts
 ```
 
 Versions (pinned in `.env.example`): Spring PetClinic `main` with OpenTelemetry Java agent 2.34.0,
@@ -264,23 +305,23 @@ OpenSearch 2.19.4.
 | Symptom | What to do |
 |---|---|
 | `Cannot reach Docker` | Ubuntu: `sudo systemctl start docker`, and check that you are in the `docker` group (`groups`). Windows: start Docker Desktop, and turn on your Ubuntu distribution in Settings > Resources > WSL integration |
-| `docker compose up failed` while downloading | A network hiccup. Run `./lab.sh up` again: finished downloads are kept |
+| `docker compose up failed` while downloading | A network hiccup. Run the same command again: finished downloads are kept |
 | `$'\r': command not found` | The repository was cloned on Windows, with Windows line endings. Clone it again in the Ubuntu (WSL) terminal |
-| A port is already in use | The lab proposes another one; answer `yes`. `./lab.sh status` shows the ports in use |
+| `port is already allocated` / `address already in use` | `ss -ltnp \| grep :<port>` shows what uses it. Stop it, or change the port in `.env` and run the command again (see [Ports](#ports)) |
 | `reload-otel-collector` says the config is invalid | Read the error line: it names the key and line. Nothing was restarted, so the old config keeps running |
 | `student-lab.sh check`: no HTTP metrics | The Collector needs the `prometheus` exporter in the metrics pipeline, and Prometheus needs the `otel-collector` scrape job. Check http://localhost:9090/targets |
-| `check`: metrics exist, but not with `job="spring-petclinic"` | Add `honor_labels: true` to the `otel-collector` scrape job, then `./lab.sh reload-prometheus` |
+| `check`: metrics exist, but not with `job="spring-petclinic"` | Add `honor_labels: true` to the `otel-collector` scrape job, then validate and `curl -X POST http://localhost:9090/-/reload` |
 | `check`: no traces in Jaeger | The traces pipeline needs an `otlp` exporter to `jaeger:4317` with `tls: insecure: true` |
 | `check`: no logs in OpenSearch | The logs pipeline needs an `opensearch` exporter with `http: endpoint: http://opensearch:9200`. Logs go to the index `ss4o_logs-default-namespace` |
 | Grafana dashboard is empty | Prometheus must have data first: run `./student-lab.sh check` |
-| OpenSearch keeps restarting | `./lab.sh logs opensearch`. If it mentions `vm.max_map_count`: `sudo sysctl -w vm.max_map_count=262144` (on Windows, in the WSL terminal) |
-| A container keeps restarting | `./lab.sh logs <tool>` shows why. `./lab.sh status` shows each container's state |
-| The laptop is slow | `./lab.sh status` shows the memory each tool uses. Stop what you don't need, for example `./lab.sh stop opensearch-dashboards` |
+| OpenSearch keeps restarting | `docker compose logs opensearch`. If it mentions `vm.max_map_count`: `sudo sysctl -w vm.max_map_count=262144` (on Windows, in the WSL terminal) |
+| A container keeps restarting | `docker compose ps` shows "Restarting"; `docker compose logs <service>` shows why. For the Collector it is usually an invalid config: validate it |
+| The laptop is slow | `docker stats --no-stream` shows the memory each container uses. Stop what you don't need, for example `docker compose stop opensearch-dashboards` |
 
 ## Notes for instructors
 
-- This repository has no solution configs. `student-lab.sh check` tells students which piece is
-  missing, without giving away the YAML.
+- There are no solution config files. Exercise 01 has the solutions in collapsed "Stuck?" blocks,
+  and `student-lab.sh check` tells students which piece is missing.
 - The lab turns off OpenSearch's security plugin, and PetClinic, Prometheus and Jaeger have no
   login. All ports listen on `127.0.0.1` by default. Set `LAB_BIND=0.0.0.0` in `.env` only on a
   trusted network.
@@ -289,10 +330,10 @@ OpenSearch 2.19.4.
   running: about 1.7 GB (OpenSearch 850 MB, PetClinic 350 MB, Grafana 270 MB, the rest under 100 MB each).
 - The PetClinic image is built on each laptop the first time (`app/Dockerfile`). To save classroom
   bandwidth, build it once and share it: `docker save sre-otel-lab/petclinic:local | gzip > petclinic.tar.gz`,
-  then students run `docker load < petclinic.tar.gz` before `./lab.sh up`.
+  then students run `docker load < petclinic.tar.gz` instead of `docker compose build petclinic`.
 - PetClinic has a fixed `service.instance.id`, so after a restart Prometheus sees a counter reset
   on the same series instead of a new set of series.
 - `student-lab.sh errors` first sends one request of each error kind and waits until Prometheus has
   them. `rate()` ignores the first value of a new series, so without this warm-up the first burst
   in a fresh lab is undercounted. The script explains this to the students.
-- The `exercises/` files were written for the earlier native install and may still mention old commands.
+- `exercises/02-red-traces-logs-alerts.md` was written for the earlier native install and may still mention old commands.
