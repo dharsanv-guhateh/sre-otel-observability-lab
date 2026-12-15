@@ -1,0 +1,25 @@
+apiVersion: 1
+datasources:
+  - name: Prometheus (SRE lab)
+    uid: lab-prometheus
+    type: prometheus
+    access: proxy
+    url: http://prometheus:9090
+    isDefault: true
+    jsonData:
+      timeInterval: 15s
+
+  # Logs that the Collector's opensearch exporter writes (index ss4o_logs-default-namespace by default).
+  - name: OpenSearch logs (SRE lab)
+    uid: lab-opensearch
+    type: grafana-opensearch-datasource
+    access: proxy
+    url: http://opensearch:9200
+    jsonData:
+      database: "ss4o_logs-*"
+      timeField: "@timestamp"
+      flavor: opensearch
+      version: "2.19.4"
+      logMessageField: body
+      logLevelField: severity.text
+      maxConcurrentShardRequests: 5

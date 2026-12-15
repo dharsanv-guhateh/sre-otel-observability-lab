@@ -17,7 +17,7 @@
     {
       "title": "Jaeger (traces)",
       "type": "link",
-      "url": "__JAEGER_URL__/search?service=spring-petclinic",
+      "url": "${jaeger_url}/search?service=spring-petclinic",
       "targetBlank": true,
       "icon": "external link"
     }
@@ -657,7 +657,19 @@
     }
   ],
   "templating": {
-    "list": []
+    "list": [
+      {
+        "name": "jaeger_url",
+        "label": "Jaeger URL",
+        "type": "textbox",
+        "query": "http://localhost:16686",
+        "current": {
+          "text": "http://localhost:16686",
+          "value": "http://localhost:16686"
+        },
+        "hide": 2
+      }
+    ]
   },
   "annotations": {
     "list": []

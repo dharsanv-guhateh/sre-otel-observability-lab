@@ -13,6 +13,10 @@ exporters:
   debug:
     verbosity: detailed
   # HANDS-ON TASK: Add exporters for Prometheus/OTLP metrics, Jaeger/OTLP traces, and OpenSearch logs
+  #   In Docker Compose, services reach each other by name:
+  #   prometheus exporter -> listen on 0.0.0.0:8889 (Prometheus scrapes otel-collector:8889)
+  #   traces              -> jaeger:4317 (OTLP gRPC, no TLS)
+  #   logs                -> http://opensearch:9200 (no login in this lab)
 
 service:
   pipelines:

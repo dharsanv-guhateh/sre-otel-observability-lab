@@ -1,4 +1,8 @@
-# Runtime files created by ./lab.sh (downloads, clone, edited configs, logs, state)
+# Your port choices (created from .env.example by ./lab.sh)
+.env
+# Saved baseline of ./student-lab.sh
+.student-lab/
+# Old native-install workspace (pre-Docker lab.sh)
 workspace/
 
 .DS_Store

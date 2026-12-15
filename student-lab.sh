@@ -1,19 +1,21 @@
 #!/usr/bin/env bash
-# student-lab.sh - guided exercises for the SRE / OpenTelemetry hands-on lab (no Docker).
+# student-lab.sh - guided exercises for the SRE / OpenTelemetry hands-on lab (Docker Compose).
 #
 # Every command explains what it is about to do and why, does it, measures the result
-# (Prometheus, Jaeger, the app log), then asks questions to think about.
-# It reads the lab's ports from workspace/.lab_state, so moved ports are handled.
+# (Prometheus, Jaeger, OpenSearch, the app's container log), then asks questions to think about.
+# It reads the lab's ports from .env (written by ./lab.sh), so moved ports are handled.
 # Run with no arguments for the suggested order.
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-WORK_DIR="${REPO_ROOT}/workspace"
-STATE_FILE="${WORK_DIR}/.lab_state"
-if [ -f "${STATE_FILE}" ]; then
+ENV_FILE="${REPO_ROOT}/.env"
+if [ -f "${ENV_FILE}" ]; then
+  set -a
   # shellcheck disable=SC1090
-  source "${STATE_FILE}"
+  source "${ENV_FILE}"
+  set +a
 fi
+STATE_DIR="${REPO_ROOT}/.student-lab"     # the saved baseline (git-ignored)
 
 # ---------------------------------------------------------------- settings --
 SVC="${SVC:-spring-petclinic}"                    # OTel service.name = Prometheus job label
@@ -21,9 +23,8 @@ APP_URL="${APP_URL:-http://localhost:${APP_PORT:-8081}}"
 PROM_URL="${PROM_URL:-http://localhost:${PROM_PORT:-9090}}"
 GRAFANA_URL="${GRAFANA_URL:-http://localhost:${GRAFANA_PORT:-3000}}"
 JAEGER_URL="${JAEGER_URL:-http://localhost:${JAEGER_UI_PORT:-16686}}"
-OPENSEARCH_URL="${OPENSEARCH_URL:-https://localhost:${OPENSEARCH_PORT:-9200}}"
-APP_LOG="${WORK_DIR}/petclinic.log"
-APP_PID_FILE="${WORK_DIR}/petclinic.pid"
+OPENSEARCH_URL="${OPENSEARCH_URL:-http://localhost:${OPENSEARCH_PORT:-9200}}"
+LOG_INDEX="${LOG_INDEX:-ss4o_logs-*}"              # index pattern the Collector's opensearch exporter writes
 DASHBOARD_URL="${GRAFANA_URL}/d/petclinic-red"
 
 BASELINE_SECONDS="${BASELINE_SECONDS:-60}"  # how long baseline traffic runs
@@ -33,7 +34,7 @@ CPU_SECONDS="${CPU_SECONDS:-60}"            # how long the load spike lasts
 CPU_WORKERS="${CPU_WORKERS:-8}"             # concurrent clients during the spike
 METRIC_WAIT="${METRIC_WAIT:-60}"            # max seconds to wait for metrics (0 = don't wait)
 WINDOW="${WINDOW:-1m}"                      # PromQL range window for rate()
-BASELINE_FILE="${WORK_DIR}/student-baseline"
+BASELINE_FILE="${STATE_DIR}/baseline"
 
 CMD="${1:-help}"
 LAB_TMP=""          # scratch dir for one command, removed on exit
@@ -156,6 +157,7 @@ wait_for_requests() {
 }
 
 save_baseline() {
+  mkdir -p "$STATE_DIR"
   {
     echo "BASE_TIME='$(date '+%Y-%m-%d %H:%M:%S')'"
     echo "BASE_RATE='${R_RATE}'"
@@ -205,22 +207,40 @@ show_status_tally() {
   done
 }
 
-app_pid() {
-  local pid
-  pid="$(cat "$APP_PID_FILE" 2>/dev/null || true)"
-  if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then echo "$pid"; fi
-}
+compose() { docker compose --project-directory "${REPO_ROOT}" "$@" < /dev/null; }
+
+# app_container: the id of the running PetClinic container, or nothing.
+app_container() { compose ps -q --status running petclinic 2>/dev/null | head -n 1; }
 
 require_app() {
-  if [ -z "$(app_pid)" ] || [ "$(http_probe "${APP_URL}/" | cut -d' ' -f1)" != "200" ]; then
-    bad "spring-petclinic is not running on ${APP_URL}. Start it with ./lab.sh run-petclinic"
+  if [ -z "$(app_container)" ] || [ "$(http_probe "${APP_URL}/" | cut -d' ' -f1)" != "200" ]; then
+    bad "spring-petclinic is not running on ${APP_URL}. Start the lab with ./lab.sh up"
     exit 1
   fi
 }
 
-# cpu_ticks <pid>: CPU time used so far by a process, in clock ticks (user + system).
-cpu_ticks() {
-  awk '{print $14 + $15}' "/proc/$1/stat" 2>/dev/null || echo ""
+# now_ts: the current time, RFC 3339 UTC with milliseconds (for 'docker logs --since' and Jaeger).
+now_ts() { date -u +%Y-%m-%dT%H:%M:%S.%3NZ; }
+
+# app_logs [since]: PetClinic's log lines (its container stdout), optionally only since a time.
+app_logs() {
+  if [ -n "${1:-}" ]; then
+    compose logs --no-log-prefix --no-color --since "$1" petclinic 2>/dev/null || true
+  else
+    compose logs --no-log-prefix --no-color petclinic 2>/dev/null || true
+  fi
+}
+
+# container_cpu <id>: live CPU of a container in cores (docker stats: 150% = 1.5 cores).
+container_cpu() {
+  docker stats --no-stream --format '{{.CPUPerc}}' "$1" 2>/dev/null \
+    | awk '{gsub("%",""); if ($1 == "") print "n/a"; else printf "%.2f cores", $1/100}'
+}
+
+# os_count <query>: number of log documents in OpenSearch matching a query string, or nothing.
+os_count() {
+  curl -sf --get "${OPENSEARCH_URL}/${LOG_INDEX}/_count" --data-urlencode "q=$1" 2>/dev/null \
+    | jq -r '.count // empty' 2>/dev/null || true
 }
 
 # random_trace: a W3C traceparent with a fresh trace id. Prints "<trace_id> <traceparent>".
@@ -237,8 +257,6 @@ pretty_logs() {
     | cut -c1-220
 }
 
-log_lines() { wc -l < "$APP_LOG" 2>/dev/null || echo 0; }
-
 # ================================================================ commands ==
 
 cmd_check() {
@@ -247,8 +265,8 @@ cmd_check() {
 Observability uses three signals, and each one travels a different path:
   metrics -> OTel Collector -> (Prometheus exporter :8889) <- scraped by Prometheus
   traces  -> OTel Collector -> Jaeger                      (one request across components)
-  logs    -> workspace/petclinic.log (+ OTLP -> Collector -> OpenSearch)
-A running process does NOT mean telemetry is arriving. Check each path separately.
+  logs    -> OTel Collector -> OpenSearch                  (+ the container log: docker compose logs petclinic)
+A running container does NOT mean telemetry is arriving. Check each path separately.
 EOF
 
   step "1. Endpoints"
@@ -261,11 +279,14 @@ PetClinic ${APP_URL}/
 Prometheus ${PROM_URL}/-/ready
 Grafana ${GRAFANA_URL}/api/health
 Jaeger ${JAEGER_URL}/
+OpenSearch ${OPENSEARCH_URL}/
 EOF
-  code="$(curl -sk -o /dev/null -w '%{http_code}' "${OPENSEARCH_URL}" 2>/dev/null || true)"
-  case "$code" in
-    200|401) ok "OpenSearch (${OPENSEARCH_URL}) -> HTTP ${code}$([ "$code" = 401 ] && echo ' (up, login required)')" ;;
-    *)       bad "OpenSearch (${OPENSEARCH_URL}) -> HTTP ${code:-000}" ;;
+  local cstate
+  cstate="$(docker inspect -f '{{.State.Status}} (restarts: {{.RestartCount}})' "$(compose ps -a -q otel-collector 2>/dev/null | head -n 1)" 2>/dev/null || echo "not created")"
+  case "$cstate" in
+    "running (restarts: 0)") ok "OTel Collector container: ${cstate}" ;;
+    running*)                warn "OTel Collector container: ${cstate}. It restarted: see ./lab.sh logs otel-collector" ;;
+    *)                       bad "OTel Collector container: ${cstate}. See ./lab.sh logs otel-collector" ;;
   esac
 
   step "2. Are metrics from ${SVC} reaching Prometheus?"
@@ -283,7 +304,7 @@ EOF
     else
       bad "No HTTP metrics in Prometheus yet. Two hands-on tasks feed them:"
       printf '      a) Collector: a prometheus exporter on 0.0.0.0:8889 in the metrics pipeline (./lab.sh reload-otel-collector)\n'
-      printf '      b) Prometheus: a scrape job for localhost:8889 with honor_labels: true (./lab.sh reload-prometheus)\n'
+      printf '      b) Prometheus: a scrape job for otel-collector:8889 with honor_labels: true (./lab.sh reload-prometheus)\n'
       printf '     Prometheus targets page: %s/targets\n' "$PROM_URL"
     fi
   fi
@@ -294,22 +315,33 @@ EOF
   if echo "$services" | grep -qx "$SVC"; then
     ok "Jaeger knows the service ${SVC}"
   else
-    bad "Jaeger has no traces from ${SVC}. Hands-on task: an OTLP exporter to Jaeger (localhost:14317,"
+    bad "Jaeger has no traces from ${SVC}. Hands-on task: an OTLP exporter to Jaeger (jaeger:4317,"
     printf '     tls insecure) in the Collector traces pipeline, then ./lab.sh reload-otel-collector\n'
   fi
 
-  step "4. Do log lines carry trace ids?"
-  if grep -qE 'trace_id=[0-9a-f]{32}' "$APP_LOG" 2>/dev/null; then
-    ok "${APP_LOG} has log lines with trace_id=..."
+  step "4. Are logs from ${SVC} reaching OpenSearch?"
+  local docs
+  docs="$(os_count '*')"
+  if is_num "$docs" && [ "$docs" -gt 0 ]; then
+    ok "OpenSearch has ${docs} log records in ${LOG_INDEX}"
+  else
+    bad "No log records in OpenSearch (${LOG_INDEX}). Hands-on task: an opensearch exporter"
+    printf '     (http://opensearch:9200) in the Collector logs pipeline, then ./lab.sh reload-otel-collector\n'
+    printf '     Indices so far: %s/_cat/indices?v\n' "$OPENSEARCH_URL"
+  fi
+
+  step "5. Do the app's log lines carry trace ids?"
+  if app_logs | grep -qE 'trace_id=[0-9a-f]{32}'; then
+    ok "docker compose logs petclinic shows log lines with trace_id=..."
   else
     warn "No log line with a trace id yet. Run './student-lab.sh log' (a normal page load writes no log line)."
   fi
 
-  step "5. Some metric names you can query (from ${SVC})"
+  step "6. Some metric names you can query (from ${SVC})"
   curl -sf --get "${PROM_URL}/api/v1/label/__name__/values" --data-urlencode "match[]={job=\"${SVC}\"}" 2>/dev/null \
     | jq -r '.data[]' 2>/dev/null | grep -E '^(http_|jvm_(cpu|memory_used|thread))' | head -n 12 | sed 's/^/    /' || true
 
-  printf '\n  Grafana dashboard: %s   (set it up with ./lab.sh setup-grafana)\n' "$DASHBOARD_URL"
+  printf '\n  Grafana dashboard: %s   (login admin / admin)\n' "$DASHBOARD_URL"
   think <<'EOF'
 Which prefix tells you a metric came from the HTTP server, and which from the JVM?
 Prometheus PULLS from the Collector, but the app PUSHES to the Collector. Where would you look first if metrics stop?
@@ -322,16 +354,17 @@ cmd_log() {
   require_app
   learn <<'EOF'
 The OTel Java agent puts the current trace_id and span_id into the logging context,
-and the lab prints them in every log line of workspace/petclinic.log.
+and the lab prints them in every log line (docker compose logs petclinic). The agent also
+sends each log record over OTLP to the Collector, which can export it to OpenSearch.
 That is what lets you jump from a log line to its trace, and back again.
 We send ONE request to /oups (a PetClinic page that always throws an exception) with
 our own trace id in a W3C 'traceparent' header, so we know exactly which lines are ours.
 (A normal page load writes no log line at all. Only failures do.)
 EOF
 
-  local tid tp result lines tries=0 before
+  local tid tp result lines tries=0 since
   read -r tid tp < <(random_trace)
-  before="$(log_lines)"
+  since="$(now_ts)"
 
   step "Sending: GET ${APP_URL}/oups   traceparent: ${tp}"
   result="$(http_probe -H "traceparent: ${tp}" "${APP_URL}/oups")"
@@ -340,11 +373,11 @@ EOF
   lines=""
   while [ -z "$lines" ] && [ "$tries" -lt 10 ]; do
     sleep 0.5
-    lines="$(tail -n +"$((before + 1))" "$APP_LOG" | grep -F "trace_id=${tid}" || true)"
+    lines="$(app_logs "$since" | grep -F "trace_id=${tid}" || true)"
     tries=$((tries + 1))
   done
   if [ -z "$lines" ]; then
-    bad "No log lines with trace_id=${tid}. Was PetClinic started with ./lab.sh run-petclinic (it adds the trace ids)?"
+    bad "No log lines with trace_id=${tid} in the PetClinic container log (docker compose logs petclinic)."
     return 1
   fi
 
@@ -357,8 +390,20 @@ EOF
   step "The same request in Jaeger (it can take ~10s to appear)"
   printf '  %s\n' "$(jaeger_link "$tid")"
   printf '  Find its logs again with: ./student-lab.sh trace-logs %s\n' "$tid"
-  printf '\n  In OpenSearch (if your Collector exports logs there):\n'
-  printf "    curl -sk -u admin:'<password>' '%s/_search?q=%%22%s%%22&size=5'\n" "$OPENSEARCH_URL" "$tid"
+
+  step "The same request in OpenSearch (the Collector batches logs, so wait a few seconds)"
+  local n=""
+  for tries in 1 2 3 4 5 6; do
+    n="$(os_count "traceId:${tid}")"
+    if is_num "$n" && [ "$n" -gt 0 ]; then break; fi
+    sleep 2
+  done
+  if is_num "$n" && [ "$n" -gt 0 ]; then
+    ok "OpenSearch has ${n} log records with traceId ${tid}"
+  else
+    warn "No log records for this trace in OpenSearch. Is the Collector's logs pipeline exporting there?"
+  fi
+  printf "  Query it yourself: curl -s '%s/%s/_search?q=traceId:%s&size=5&pretty'\n" "$OPENSEARCH_URL" "$LOG_INDEX" "$tid"
 
   think <<'EOF'
 We chose the trace id ourselves, in the traceparent header. What does that tell you about how traces cross service boundaries?
@@ -425,6 +470,44 @@ Write down Rate, Error ratio and p95. In the next exercises, which change would 
 EOF
 }
 
+# code_counts: "<400 count> <404 count> <500 count>" from Prometheus ("-" when a series is missing).
+code_counts() {
+  local c v out=""
+  for c in 400 404 500; do
+    v="$(prom_value "sum(${HTTP_COUNT},http_response_status_code=\"${c}\"})")"
+    out+="${v:--} "
+  done
+  echo "${out% }"
+}
+
+# prime_error_series: rate() ignores the first value of a brand-new series (and a series whose
+# app restarted), so a burst could be undercounted. Send one error of each kind first and wait
+# until Prometheus has the new values.
+prime_error_series() {
+  local before now waited=0 path a b
+  step "Warm-up: one request of each error kind"
+  learn <<'EOF'
+Prometheus' rate() works on the difference between samples. The first time a status code appears
+(or after the app restarts) there is no earlier sample, so that first value is not counted.
+We send one error of each kind and wait until Prometheus has the new values, so the burst is
+counted in full. The same thing happens in production: a brand-new error type is undercounted
+by rate() for one scrape.
+EOF
+  before="$(code_counts)"
+  for path in "/oups" "/owners/99999" "/owners/abc" "/does-not-exist" "/vets.html"; do http_probe "${APP_URL}${path}" >/dev/null; done
+  while [ "$waited" -lt "$METRIC_WAIT" ]; do
+    sleep 5; waited=$((waited + 5))
+    now="$(code_counts)"
+    read -r -a a <<< "$before"; read -r -a b <<< "$now"
+    if [ "${b[0]}" != "-" ] && [ "${b[0]}" != "${a[0]}" ] && [ "${b[1]}" != "-" ] && [ "${b[1]}" != "${a[1]}" ] \
+       && [ "${b[2]}" != "-" ] && [ "${b[2]}" != "${a[2]}" ]; then
+      printf '  Prometheus has them after %ss.\n' "$waited"
+      return 0
+    fi
+  done
+  warn "Prometheus did not show the warm-up requests after ${METRIC_WAIT}s. Continuing anyway."
+}
+
 cmd_errors() {
   title "ERRORS: a burst of failing requests"
   require_app
@@ -443,14 +526,15 @@ Then we see how each signal records them:
 A common alert rule is "error ratio above 5% for N minutes". We check whether it would fire.
 EOF
 
+  prime_error_series
+
   step "Before the burst"
   collect_red; print_red
 
-  local tmp i r path before start log_before sent=0
+  local tmp i r path before start sent=0
   LAB_TMP="$(mktemp -d)"; tmp="$LAB_TMP"
   before="$(prom_value "$Q_TOTAL")"
-  start="$(date -u +%Y-%m-%dT%H:%M:%S.%3NZ)"   # millisecond precision for the Jaeger search
-  log_before="$(log_lines)"
+  start="$(now_ts)"   # millisecond precision for the Jaeger, log and OpenSearch searches
 
   step "Sending $((per * 4)) failing requests and ${OK_REQUESTS} normal page loads"
   for i in $(seq 1 "$per"); do
@@ -502,11 +586,19 @@ EOF
     warn "Could not read traces from Jaeger (${JAEGER_URL}). Is the traces pipeline exporting to Jaeger?"
   fi
 
-  step "The same burst in the logs (${APP_LOG})"
-  local errors
-  errors="$(tail -n +"$((log_before + 1))" "$APP_LOG" | grep -E '^[0-9-]+T[0-9:.+-]+ +ERROR' || true)"
-  printf '  ERROR log lines written during the burst: %s\n' "$(printf '%s' "$errors" | grep -c . || true)"
+  step "The same burst in the logs (container log and OpenSearch)"
+  local errors os_err
+  errors="$(app_logs "$start" | grep -E '^[0-9-]+T[0-9:.+Z-]+ +ERROR' || true)"
+  printf '  ERROR log lines in the container log during the burst: %s\n' "$(printf '%s' "$errors" | grep -c . || true)"
   if [ -n "$errors" ]; then echo "$errors" | head -n 2 | pretty_logs; fi
+  # severity.number >= 17 is ERROR or worse in OpenTelemetry. Use the number, not the text:
+  # Tomcat logs through java.util.logging, so its errors arrive as "SEVERE", not "ERROR".
+  os_err="$(os_count "severity.number:>=17 AND @timestamp:[\"${start}\" TO *]")"
+  if is_num "$os_err"; then
+    printf '  ERROR log records in OpenSearch since the burst started: %s\n' "$os_err"
+  else
+    warn "Could not query OpenSearch (${OPENSEARCH_URL}). Is the logs pipeline exporting there?"
+  fi
 
   printf '\n  Watch it in Grafana: %s\n' "$DASHBOARD_URL"
   think <<'EOF'
@@ -520,22 +612,21 @@ EOF
 cmd_cpu() {
   title "CPU: a traffic spike (load test) on the app"
   require_app
-  local pid ncpu clk
-  pid="$(app_pid)"
-  ncpu="$(nproc 2>/dev/null || echo '?')"
-  clk="$(getconf CLK_TCK 2>/dev/null || echo 100)"
+  local cid ncpu
+  cid="$(app_container)"
+  ncpu="$(docker info --format '{{.NCPU}}' 2>/dev/null || nproc 2>/dev/null || echo '?')"
   learn <<EOF
 USE method for resources: Utilization (how busy), Saturation (work waiting), Errors.
 We start ${CPU_WORKERS} concurrent clients for ${CPU_SECONDS}s. Each one requests the heaviest pages
 (owner list, vets list, owner details) as fast as it can. This is a traffic spike: the JVM
-(pid ${pid}) does more work, so its CPU rises.  Host CPUs: ${ncpu}
+in the petclinic container does more work, so its CPU rises.  CPUs available to Docker: ${ncpu}
 Watch two things: does CPU utilization rise, and does request LATENCY (what users feel) rise too?
 EOF
 
   step "Before the spike"
   collect_red; print_red
 
-  local i start now el t0 t1 c0 c1 live pc rps lat sent before
+  local i start now el live pc rps lat sent before
   LAB_TMP="$(mktemp -d)"
   before="$(prom_value "$Q_TOTAL")"
   start="$(date +%s)"
@@ -556,16 +647,13 @@ EOF
   ok "${CPU_WORKERS} load workers started"
 
   step "Watching every 10s"
-  printf '  "JVM CPU now" is measured live from /proc. Prometheus averages over the last %s\n' "$WINDOW"
+  printf '  "JVM CPU now" is measured live (docker stats). Prometheus averages over the last %s\n' "$WINDOW"
   printf '  and the app pushes metrics every 15s, so its numbers rise later and stay high for a while.\n'
   printf '  %-8s %-14s %-20s %-16s %-14s\n' "elapsed" "JVM CPU now" "Prometheus (cores)" "Prometheus RPS" "home latency"
-  t0="$(date +%s.%N)"; c0="$(cpu_ticks "$pid")"
   while :; do
-    sleep 10
+    sleep 8
+    live="$(container_cpu "$cid")"     # docker stats samples for about 2 seconds
     now="$(date +%s)"; el=$((now - start))
-    t1="$(date +%s.%N)"; c1="$(cpu_ticks "$pid")"
-    live="$(awk -v a="$c0" -v b="$c1" -v t0="$t0" -v t1="$t1" -v hz="$clk" 'BEGIN{ if (a=="" || b=="") {print "n/a"; exit} printf "%.2f cores", (b-a)/hz/(t1-t0) }')"
-    t0="$t1"; c0="$c1"
     pc="$(fmt_num "$(prom_value "$Q_CPU")")"
     rps="$(fmt_num "$(prom_value "$Q_RATE")")"
     lat="$(http_probe "${APP_URL}/")"; lat="$(fmt_ms "${lat#* }")"
@@ -584,7 +672,7 @@ EOF
 
   printf '\n  Watch it in Grafana: %s  (panels: Request rate, p95 latency, JVM CPU)\n' "$DASHBOARD_URL"
   think <<EOF
-CPU went up. Did p95 latency go up too? This host has ${ncpu} CPUs. What does headroom mean here?
+CPU went up. Did p95 latency go up too? Docker has ${ncpu} CPUs. What does headroom mean here?
 Run it again with CPU_WORKERS=$(( ncpu == 0 ? 16 : ncpu * 2 )) ./student-lab.sh cpu. What happens to latency and to the error ratio now?
 Rate went up together with CPU. Is high CPU a problem by itself, or only when latency or errors follow?
 Should you alert on high CPU utilization, or on the latency users feel? When is each useful?
@@ -600,7 +688,7 @@ Usage: ./student-lab.sh trace-logs <trace_id>
 Copy a trace_id from Jaeger (the long hex ID on a trace page) or from a log line.
 Here are recent trace_ids from ERROR lines in the app log that you can try:
 EOF
-    grep -E ' ERROR .*trace_id=[0-9a-f]{32}' "$APP_LOG" 2>/dev/null \
+    app_logs | grep -E ' ERROR .*trace_id=[0-9a-f]{32}' \
       | sed -nE 's/^[0-9-]+T([0-9:]+).*trace_id=([0-9a-f]{32}).*\] +[^:]+: (.{0,60}).*/    \2  \1  \3/p' \
       | tac | awk '!seen[$1]++' | head -n 5 || true
     return 0
@@ -611,18 +699,22 @@ EOF
   tid="$(echo "$tid" | tr 'A-F' 'a-f')"
 
   local lines count
-  lines="$(grep -F "trace_id=${tid}" "$APP_LOG" 2>/dev/null || true)"
+  lines="$(app_logs | grep -F "trace_id=${tid}" || true)"
   count="$(printf '%s' "$lines" | grep -c . || true)"
-  step "Log lines in ${APP_LOG} with trace_id=${tid}: ${count}"
+  step "Log lines in the PetClinic container log with trace_id=${tid}: ${count}"
   if [ -n "$lines" ]; then
     echo "$lines" | pretty_logs
   else
     learn <<EOF
 No matches. Common reasons:
   - The request wrote no logs. A normal page load logs nothing; only failures do.
-  - PetClinic was restarted since then (./lab.sh run-petclinic starts a new log file).
+  - The PetClinic container was re-created since then (a new container starts a new log).
 EOF
   fi
+  local n
+  n="$(os_count "traceId:${tid}")"
+  printf '\n  Log records in OpenSearch with this traceId: %s\n' "${n:-n/a (is the logs pipeline exporting there?)}"
+  printf "    curl -s '%s/%s/_search?q=traceId:%s&pretty'\n" "$OPENSEARCH_URL" "$LOG_INDEX" "$tid"
   printf '\n  Trace in Jaeger: %s\n' "$(jaeger_link "$tid")"
   think <<'EOF'
 Compare the log timestamps with the span timings in Jaeger. Do they line up?
@@ -661,11 +753,12 @@ ${B}Settings${RST} (environment variables):
   CPU_SECONDS=${CPU_SECONDS}  CPU_WORKERS=${CPU_WORKERS}  METRIC_WAIT=${METRIC_WAIT}  WINDOW=${WINDOW}
   Example: CPU_WORKERS=16 CPU_SECONDS=90 ./student-lab.sh cpu
 
-${B}Where to look${RST} (ports from workspace/.lab_state):
+${B}Where to look${RST} (ports from .env):
   PetClinic  ${APP_URL}/
-  Grafana    ${DASHBOARD_URL}   (Explore: ${GRAFANA_URL}/explore)
+  Grafana    ${DASHBOARD_URL}   (Explore: ${GRAFANA_URL}/explore, login admin / admin)
   Jaeger     ${JAEGER_URL}/
   Prometheus ${PROM_URL}/
+  OpenSearch ${OPENSEARCH_URL}/${LOG_INDEX}/_search?pretty
 EOF
 }
 
@@ -673,7 +766,7 @@ EOF
 case "${CMD}" in
   help|-h|--help) cmd_help; exit 0 ;;
 esac
-need curl jq awk od
+need docker curl jq awk od
 
 case "${CMD}" in
   check)      cmd_check ;;

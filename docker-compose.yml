@@ -1,0 +1,154 @@
+# SRE OpenTelemetry hands-on lab - Docker Compose stack.
+#
+# Start/stop it with ./lab.sh (checks ports and configs first), or plain `docker compose`.
+# Ports on your laptop come from .env (created from .env.example by ./lab.sh).
+# Inside the stack, services talk to each other by name: otel-collector, jaeger, opensearch...
+#
+# Memory: each service has a limit and small JVM heaps, so the whole lab stays around 1.5-2 GB.
+
+name: sre-otel-lab
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "2"
+
+services:
+
+  # The app: Spring PetClinic + OpenTelemetry Java agent (zero-code instrumentation).
+  petclinic:
+    build:
+      context: ./app
+      args:
+        PETCLINIC_REF: ${PETCLINIC_REF:-main}
+        OTEL_JAVA_AGENT_VERSION: ${OTEL_JAVA_AGENT_VERSION:-2.34.0}
+    image: sre-otel-lab/petclinic:local
+    environment:
+      OTEL_SERVICE_NAME: spring-petclinic
+      # A fixed instance id (the agent picks a random one per start). Prometheus then sees a restart
+      # as a counter reset on the same series, instead of a whole new set of series.
+      OTEL_RESOURCE_ATTRIBUTES: service.instance.id=petclinic-1
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
+      OTEL_EXPORTER_OTLP_PROTOCOL: http/protobuf
+      OTEL_TRACES_EXPORTER: otlp
+      OTEL_METRICS_EXPORTER: otlp
+      OTEL_LOGS_EXPORTER: otlp
+      OTEL_METRIC_EXPORT_INTERVAL: "15000"     # metrics every 15s (default 60s), so spikes show quickly
+      # Print the agent's trace_id/span_id in every log line (docker compose logs petclinic).
+      LOGGING_PATTERN_CORRELATION: "[trace_id=%X{trace_id:-} span_id=%X{span_id:-}] "
+      JAVA_OPTS: "-Xms128m -Xmx256m -XX:+UseSerialGC -XX:TieredStopAtLevel=1"
+    ports:
+      - "${LAB_BIND:-127.0.0.1}:${APP_PORT:-8081}:8080"
+    depends_on:
+      - otel-collector
+    mem_limit: 768m
+    restart: unless-stopped
+    logging: *logging
+
+  # OpenTelemetry Collector. HANDS-ON: configs/otel-collector-config.yaml.starter
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:${OTELCOL_VERSION:-0.140.0}
+    command: ["--config=/etc/lab/otel-collector-config.yaml.starter"]
+    volumes:
+      - ./configs:/etc/lab:ro       # the folder, not the file, so edits are always seen
+    ports:
+      - "${LAB_BIND:-127.0.0.1}:${COLLECTOR_METRICS_PORT:-8889}:8889"   # its Prometheus exporter, once you add it
+    mem_limit: 256m
+    restart: unless-stopped
+    logging: *logging
+
+  # Prometheus. HANDS-ON: configs/prometheus.yml.starter
+  prometheus:
+    image: prom/prometheus:${PROMETHEUS_VERSION:-v2.55.1}
+    command:
+      - --config.file=/etc/lab/prometheus.yml.starter
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=1d
+      - --web.enable-lifecycle             # lets ./lab.sh reload-prometheus reload without a restart
+    volumes:
+      - ./configs:/etc/lab:ro
+      - prometheus-data:/prometheus
+    ports:
+      - "${LAB_BIND:-127.0.0.1}:${PROM_PORT:-9090}:9090"
+    mem_limit: 256m
+    restart: unless-stopped
+    logging: *logging
+
+  # Jaeger v2 all-in-one, traces kept in memory (max 10,000 traces).
+  jaeger:
+    image: jaegertracing/jaeger:${JAEGER_VERSION:-2.23.0}
+    command: ["--config", "/etc/lab/jaeger-config.yaml"]
+    volumes:
+      - ./configs:/etc/lab:ro
+    ports:
+      - "${LAB_BIND:-127.0.0.1}:${JAEGER_UI_PORT:-16686}:16686"
+    mem_limit: 256m
+    restart: unless-stopped
+    logging: *logging
+
+  # OpenSearch single node for logs. Security plugin off and a 512 MB heap: fine for a lab, not for production.
+  opensearch:
+    image: opensearchproject/opensearch:${OPENSEARCH_VERSION:-2.19.4}
+    environment:
+      discovery.type: single-node
+      bootstrap.memory_lock: "false"
+      cluster.routing.allocation.disk.threshold_enabled: "false"   # laptops with a full disk: don't go read-only
+      DISABLE_SECURITY_PLUGIN: "true"
+      DISABLE_INSTALL_DEMO_CONFIG: "true"
+      DISABLE_PERFORMANCE_ANALYZER_AGENT_CLI: "true"               # saves a second JVM
+      OPENSEARCH_JAVA_OPTS: "-Xms512m -Xmx512m"
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
+    volumes:
+      - opensearch-data:/usr/share/opensearch/data
+    ports:
+      - "${LAB_BIND:-127.0.0.1}:${OPENSEARCH_PORT:-9200}:9200"
+    mem_limit: 1g
+    restart: unless-stopped
+    logging: *logging
+
+  # Grafana with the Prometheus + OpenSearch data sources and the lab dashboard provisioned.
+  grafana:
+    image: grafana/grafana:${GRAFANA_VERSION:-13.4.0}
+    environment:
+      GF_PLUGINS_PREINSTALL: grafana-opensearch-datasource
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
+      # Bundled data sources the lab never uses: each would start its own process.
+      GF_PLUGINS_DISABLE_PLUGINS: "cloudwatch,grafana-azure-monitor-datasource,stackdriver,mssql,mysql,grafana-postgresql-datasource,influxdb,opentsdb,loki,elasticsearch,tempo,zipkin,jaeger,grafana-pyroscope-datasource,graphite,parca"
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/etc/lab-dashboards:ro
+      - grafana-data:/var/lib/grafana
+    ports:
+      - "${LAB_BIND:-127.0.0.1}:${GRAFANA_PORT:-3000}:3000"
+    depends_on:
+      - prometheus
+    mem_limit: 512m
+    restart: unless-stopped
+    logging: *logging
+
+  # Optional: OpenSearch Dashboards (a full UI for the logs). Start it with: ./lab.sh up opensearch-dashboards
+  opensearch-dashboards:
+    image: opensearchproject/opensearch-dashboards:${OPENSEARCH_VERSION:-2.19.4}
+    profiles: ["dashboards"]
+    environment:
+      OPENSEARCH_HOSTS: '["http://opensearch:9200"]'
+      DISABLE_SECURITY_DASHBOARDS_PLUGIN: "true"
+    ports:
+      - "${LAB_BIND:-127.0.0.1}:${DASHBOARDS_PORT:-5601}:5601"
+    depends_on:
+      - opensearch
+    mem_limit: 768m
+    restart: unless-stopped
+    logging: *logging
+
+volumes:
+  prometheus-data:
+  opensearch-data:
+  grafana-data:
