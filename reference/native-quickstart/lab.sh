@@ -439,7 +439,7 @@ providers:
     options:
       path: /var/lib/grafana/dashboards/sre-lab
 EOF
-  for f in "${REPO_ROOT}"/grafana/dashboards/*.json; do
+  for f in "${REPO_ROOT}"/../../grafana/dashboards/*.json; do
     [ -e "${f}" ] || continue
     sed "s|__JAEGER_URL__|${jaeger}|g" "${f}" > "${dir}/sre-lab/$(basename "${f}")"
   done
@@ -452,7 +452,7 @@ setup_grafana() {
   if [ "${LAB_INSTALLED_GRAFANA:-}" != "1" ]; then
     echo "Grafana was not installed by this lab, so the lab does not change its configuration."
     echo "Add it by hand: Connections > Data sources > Prometheus, URL http://localhost:$(port_of PROM_PORT),"
-    echo "then Dashboards > New > Import > upload ${REPO_ROOT}/grafana/dashboards/petclinic-red.json"
+    echo "then Dashboards > New > Import > upload ${REPO_ROOT}/../../grafana/dashboards/petclinic-red.json"
     return 0
   fi
   if [ -z "${PROM_PORT:-}" ]; then

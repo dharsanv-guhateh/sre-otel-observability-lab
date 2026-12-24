@@ -1,0 +1,5 @@
+# /etc/opensearch/jvm.options.d/heap.options - SRE lab.
+# Java heap for OpenSearch: about half of the memory you give it, Xms = Xmx, never above ~31g.
+# obs-vm has 8 GB and also runs Prometheus, Grafana, Jaeger and the Collector, so 2 GB here.
+-Xms2g
+-Xmx2g

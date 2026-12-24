@@ -1,5 +1,10 @@
-# Runtime files created by ./lab.sh (downloads, clone, edited configs, logs, state)
-workspace/
+# Runtime files of reference/native-quickstart/lab.sh
+reference/native-quickstart/workspace/
+
+# Your lab addresses and anything secret
+sre-lab.env
+*.key
+*-key.pem
 
 .DS_Store
 .idea/

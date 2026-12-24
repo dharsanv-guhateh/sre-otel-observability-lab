@@ -1,0 +1,60 @@
+# /etc/opensearch/opensearch.yml - SRE lab, production-style single node on obs-vm.
+# Installed by Module 02. Owner root:opensearch, mode 0640 (the service can read it, not change it).
+
+# ---------------------------------------------------------------- Cluster --
+cluster.name: sre-lab
+node.name: obs-vm
+# One node. A production cluster has 3+ nodes and uses discovery.seed_hosts +
+# cluster.initial_cluster_manager_nodes instead.
+discovery.type: single-node
+
+# ---------------------------------------------------------------- Paths ----
+# In production, path.data sits on its own disk (an OpenStack volume), see Module 02, step 9.
+path.data: /var/lib/opensearch
+path.logs: /var/log/opensearch
+
+# ---------------------------------------------------------------- Network --
+# _local_ = 127.0.0.1, _site_ = the VM's private address. Nothing else can connect:
+# the host firewall (ufw) and the OpenStack security group block port 9200 from outside.
+network.host: [_local_, _site_]
+http.port: 9200
+transport.port: 9300
+
+# ---------------------------------------------------------------- TLS ------
+# Certificates signed by the lab CA (Module 01). Paths are relative to /etc/opensearch.
+plugins.security.ssl.transport.pemcert_filepath: certs/node.pem
+plugins.security.ssl.transport.pemkey_filepath: certs/node-key.pem
+plugins.security.ssl.transport.pemtrustedcas_filepath: certs/ca.pem
+plugins.security.ssl.transport.enforce_hostname_verification: true
+plugins.security.ssl.http.enabled: true
+plugins.security.ssl.http.pemcert_filepath: certs/node.pem
+plugins.security.ssl.http.pemkey_filepath: certs/node-key.pem
+plugins.security.ssl.http.pemtrustedcas_filepath: certs/ca.pem
+
+# ---------------------------------------------------------------- Security -
+# Who is a node, and who may change the security configuration (securityadmin.sh).
+# These must match the certificate subjects exactly (see: openssl x509 -noout -subject -nameopt RFC2253).
+plugins.security.nodes_dn:
+  - "CN=obs-vm,OU=SRE Lab,O=Training"
+plugins.security.authcz.admin_dn:
+  - "CN=sre-lab-admin,OU=SRE Lab,O=Training"
+
+# On the very first start, create the security index from /etc/opensearch/opensearch-security/*.yml.
+# After that, those files are NOT read again: use securityadmin.sh or the REST API.
+plugins.security.allow_default_init_securityindex: true
+
+plugins.security.audit.type: internal_opensearch
+plugins.security.enable_snapshot_restore_privilege: true
+plugins.security.check_snapshot_restore_write_privileges: true
+plugins.security.restapi.roles_enabled: [all_access, security_rest_api_access]
+plugins.security.system_indices.enabled: true
+plugins.security.system_indices.indices: [.plugins-ml-agent, .plugins-ml-config, .plugins-ml-connector,
+  .plugins-ml-controller, .plugins-ml-model-group, .plugins-ml-model, .plugins-ml-task,
+  .plugins-ml-conversation-meta, .plugins-ml-conversation-interactions, .plugins-ml-memory-meta,
+  .plugins-ml-memory-message, .plugins-ml-stop-words, .opendistro-alerting-config,
+  .opendistro-alerting-alert*, .opendistro-anomaly-results*, .opendistro-anomaly-detector*,
+  .opendistro-anomaly-checkpoints, .opendistro-anomaly-detection-state, .opendistro-reports-*,
+  .opensearch-notifications-*, .opensearch-notebooks, .opensearch-observability, .ql-datasources,
+  .opendistro-asynchronous-search-response*, .replication-metadata-store, .opensearch-knn-models,
+  .geospatial-ip2geo-data*, .plugins-flow-framework-config, .plugins-flow-framework-templates,
+  .plugins-flow-framework-state]
