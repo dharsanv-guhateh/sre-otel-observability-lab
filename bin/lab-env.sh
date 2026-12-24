@@ -90,6 +90,18 @@ grafana_curl() {
     "$@" "http://localhost:${GRAFANA_PORT}${path}"
 }
 
+# demo_compose ARGS: docker compose for the OpenTelemetry Demo, with the right files.
+# DEMO_MODE=minimal (default, ~3 GB) or full (adds Kafka and two services, ~6 GB), in ~/sre-lab.env.
+# Module 08 adds the lab's own compose file (the route from the demo to this machine).
+DEMO_DIR="${HOME}/opentelemetry-demo"
+demo_compose() {
+  local files=(-f compose.yaml)
+  [ "${DEMO_MODE:-minimal}" = full ] && files+=(-f compose.full.yaml)
+  files+=(-f compose.extras.yaml)
+  [ -f "${DEMO_DIR}/compose.sre-lab.yaml" ] && files+=(-f compose.sre-lab.yaml)
+  (cd "$DEMO_DIR" && sudo docker compose --env-file .env --env-file .env.override "${files[@]}" "$@")
+}
+
 # lab_urls: every tool of the lab, its URL, and whether it answers right now.
 lab_urls() {
   local name url code
@@ -97,12 +109,14 @@ lab_urls() {
     [ -n "$url" ] || continue
     code="$(curl -s -k -m 3 -o /dev/null -w '%{http_code}' "$url")"
     [ "$code" = 000 ] && code="not running"
-    printf '  %-12s %-34s %s\n' "$name" "$url" "$code"
+    printf '  %-16s %-40s %s\n' "$name" "$url" "$code"
   done <<EOF
-PetClinic ${APP_PORT:+http://localhost:${APP_PORT}}
-OpenSearch ${OS_PORT:+https://localhost:${OS_PORT}}
+Shop ${SHOP_PORT:+http://localhost:${SHOP_PORT}/}
+Load-generator ${SHOP_PORT:+http://localhost:${SHOP_PORT}/loadgen/}
+Feature-flags ${SHOP_PORT:+http://localhost:${SHOP_PORT}/feature/}
 Prometheus ${PROM_PORT:+http://localhost:${PROM_PORT}}
 Grafana ${GRAFANA_PORT:+http://localhost:${GRAFANA_PORT}}
+OpenSearch ${OS_PORT:+https://localhost:${OS_PORT}}
 Jaeger ${JAEGER_UI_PORT:+http://localhost:${JAEGER_UI_PORT}}
 EOF
 }

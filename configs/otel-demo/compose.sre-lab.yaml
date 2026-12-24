@@ -1,0 +1,15 @@
+# compose.sre-lab.yaml - SRE lab changes to the OpenTelemetry Demo. Copied into ~/opentelemetry-demo
+# by Module 02; demo_compose (bin/lab-env.sh) adds it to every docker compose command.
+services:
+  # The shop's entry point (Envoy): only on 127.0.0.1, not on the network.
+  # "!override" replaces the demo's port list instead of adding to it (Docker Compose 2.24+).
+  frontend-proxy:
+    ports: !override
+      - "127.0.0.1:${ENVOY_PORT}:${ENVOY_PORT}"
+      - "127.0.0.1:${ENVOY_ADMIN_PORT}:${ENVOY_ADMIN_PORT}"
+
+  # The demo's Collector (the "agent") gets a name for this machine: host.docker.internal is the
+  # address of the docker0 bridge, where the lab's own Collector (the "gateway") listens (Module 07).
+  otel-collector:
+    extra_hosts:
+      - "host.docker.internal:host-gateway"

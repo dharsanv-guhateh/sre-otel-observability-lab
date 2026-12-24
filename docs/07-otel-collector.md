@@ -6,16 +6,20 @@
 processors, exporters, pipelines), add it to Prometheus, and test every pipeline **before** the
 application is connected.
 
-The Collector is the **only agent** on the machine. It receives the app's traces, metrics and logs
-over OTLP, reads the machine's own metrics (CPU, memory, disk, network) with `hostmetrics`, and
-sends each signal to its store:
+This Collector is the **gateway** of the machine: the only door into the monitoring tools. The
+shop's own Collector (the **agent**, in Docker) will send it traces, metrics and logs over OTLP
+(Module 08). The gateway also reads this machine's metrics (CPU, memory, disk, network) with
+`hostmetrics`, and sends each signal to its store:
 
 ```
-PetClinic --OTLP--> [otlp receiver]  --traces---> [otlp/jaeger exporter] ---> Jaeger
-                                     --metrics--> [prometheus exporter]  <--- Prometheus scrapes
-this host --------> [hostmetrics]    --metrics--^
-                                     --logs-----> [opensearch exporter]  ---> OpenSearch
+demo's Collector --OTLP--> [otlp/demo receiver] --traces---> [otlp/jaeger exporter] ---> Jaeger
+(agent, in Docker)                              --metrics--> [prometheus exporter]  <--- Prometheus scrapes
+this host -------------->  [hostmetrics]        --metrics--^
+                                                --logs-----> [opensearch exporter]  ---> OpenSearch
 ```
+
+Why a gateway, and not the demo's Collector straight to the tools? The tools' addresses, logins and
+passwords stay in **one** place, on this machine. Applications only need to know the gateway.
 
 <!-- run: machine -->
 ```bash
@@ -28,7 +32,7 @@ cd ~/sre-otel-observability-lab
 | Variable | Default | What |
 |---|---|---|
 | `OTEL_GRPC_PORT` | 4317 | OTLP over gRPC: apps send here |
-| `OTEL_HTTP_PORT` | 4318 | OTLP over HTTP: apps send here (PetClinic uses this one) |
+| `OTEL_HTTP_PORT` | 4318 | OTLP over HTTP: on 127.0.0.1 for local programs, and on the docker0 bridge address for the demo's Collector |
 | `OTEL_PROM_PORT` | 8889 | The metrics page Prometheus scrapes |
 | `OTEL_METRICS_PORT` | 8888 | The Collector's own metrics (is it healthy, does it drop data?) |
 | `OTEL_HEALTH_PORT` | 13133 | Health check: 200 while it runs |
@@ -43,6 +47,9 @@ choose_port OTEL_HTTP_PORT 4318
 choose_port OTEL_PROM_PORT 8889
 choose_port OTEL_METRICS_PORT 8888
 choose_port OTEL_HEALTH_PORT 13133
+# The docker0 bridge address: the demo's containers reach this machine there
+save_var DOCKER_BRIDGE_IP "$(ip -4 -o addr show docker0 | awk '{print $4}' | cut -d/ -f1)"
+echo "docker0 bridge address: ${DOCKER_BRIDGE_IP:?Docker is not running - Module 02}"
 ```
 
 ## 2. Download, check, install
@@ -116,19 +123,27 @@ sudo -u otelcol-contrib otelcol-contrib validate --config=/etc/otelcol-contrib/c
 
 Four things to notice in the file:
 
-- **One receiver, three pipelines.** `otlp` feeds the traces, metrics and logs pipelines: the
-  Collector sorts the data by signal.
+- **Two receivers, three pipelines.** `otlp` (127.0.0.1) and `otlp/demo` (the docker0 bridge
+  address) feed the traces, metrics and logs pipelines: the Collector sorts the data by signal.
+  The bridge address is reachable from containers on this machine, but not from the network.
 - **`memory_limiter` first** in every pipeline: under overload the Collector refuses data (the app
   retries) instead of being killed for using too much memory.
 - **`${env:OPENSEARCH_PASSWORD}`**: the password is not in the config file, which you may share,
   print or commit; only in the environment file.
-- **Everything on 127.0.0.1**, and plain gRPC to Jaeger (`tls: insecure`): both ends are on this
-  machine. Between machines, this would be TLS (see Appendix A).
+- **Plain OTLP and gRPC** (`tls: insecure`), because both ends are on this machine. Between
+  machines, this would be TLS (see Appendix A).
 
 ## 5. Restart and check
 
+The `otlp/demo` receiver needs the docker0 address, which exists only once Docker runs. A systemd
+drop-in starts the Collector after Docker (and retries if it fails):
+
 <!-- run: machine -->
 ```bash
+cat configs/otelcol/sre-lab.conf
+sudo install -d -m 755 /etc/systemd/system/otelcol-contrib.service.d
+sudo install -m 644 configs/otelcol/sre-lab.conf /etc/systemd/system/otelcol-contrib.service.d/sre-lab.conf
+sudo systemctl daemon-reload
 sudo systemctl restart otelcol-contrib
 wait_http "http://localhost:${OTEL_HEALTH_PORT}/"
 curl -s "http://localhost:${OTEL_HEALTH_PORT}/" | jq -c .
@@ -173,9 +188,9 @@ echo "--- data points the Collector received, per receiver:"
 q 'sum by (receiver) (otelcol_receiver_accepted_metric_points_total)'
 ```
 
-**Question 7.1** - `honor_labels: true` is set for the `otel-collector` job. What would the
-`job` label of PetClinic's metrics be without it? (The comment in the file has the answer; why
-does it matter for dashboards?)
+**Question 7.1** - `honor_labels: true` is set for the `otel-collector` job. The shop's metrics
+arrive with `job="opentelemetry-demo/<service>"`. What would their `job` label be without it?
+(The comment in the file has the answer; why does it matter for dashboards?)
 
 ## 7. Test the pipelines without the app
 
@@ -212,7 +227,7 @@ echo "Open it in the browser: http://localhost:${JAEGER_UI_PORT}/trace/${TRACE_I
 
 The log record is in OpenSearch (the index `ss4o_logs-default-namespace` was created now, by the
 `otelcol` user), Jaeger knows the service `curl-test`, and both carry the **same trace ID**. That
-link between a log line and its trace is what makes debugging fast in Module 08.
+link between a log line and its trace is what makes debugging fast in Modules 08-10.
 
 **Question 7.2** - Stop OpenSearch (`sudo systemctl stop opensearch`), send another log record and
 watch `sudo journalctl -u otelcol-contrib -f`. What does the Collector do with the data? Start
@@ -226,4 +241,4 @@ OpenSearch again. Which Collector metric would show the problem in Prometheus? (
 ~/sre-otel-observability-lab/verify/verify-07-collector.sh
 ```
 
-**Next:** [Module 08 - Connect PetClinic](08-instrument-petclinic.md)
+**Next:** [Module 08 - Connect the shop](08-connect-the-demo.md)

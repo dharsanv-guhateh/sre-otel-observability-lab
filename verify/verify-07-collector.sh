@@ -14,7 +14,9 @@ if sudo grep -q 'OPENSEARCH_PASSWORD' /etc/otelcol-contrib/config.yaml && ! sudo
   pass "config.yaml has no clear-text password"; else bad "config.yaml contains a password" "use \${env:OPENSEARCH_PASSWORD} (step 4)"; fi
 if sudo -u otelcol-contrib otelcol-contrib validate --config=/etc/otelcol-contrib/config.yaml >/dev/null 2>&1; then pass "config is valid"; else bad "config does not validate" "step 4"; fi
 check_service otelcol-contrib "step 5"
-for p in "$OTEL_GRPC_PORT" "$OTEL_HTTP_PORT" "$OTEL_PROM_PORT" "$OTEL_METRICS_PORT" "$OTEL_HEALTH_PORT"; do check_local_port "$p"; done
+for p in "$OTEL_GRPC_PORT" "$OTEL_PROM_PORT" "$OTEL_METRICS_PORT" "$OTEL_HEALTH_PORT"; do check_local_port "$p"; done
+check_var DOCKER_BRIDGE_IP "step 1"
+check_local_port "$OTEL_HTTP_PORT" "${DOCKER_BRIDGE_IP:-none}"
 check_http "health" "http://localhost:${OTEL_HEALTH_PORT}/" 200
 for job in otel-collector otel-collector-internal; do
   up="$(prom_query "up{job=\"${job}\"}")"

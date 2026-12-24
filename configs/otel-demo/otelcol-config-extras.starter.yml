@@ -1,0 +1,23 @@
+# src/otel-collector/otelcol-config-extras.yml - SRE lab, Module 08: HANDS-ON TASK.
+#
+# The demo's Collector (the agent) loads this file last. Today its pipelines only export to
+# "debug" (its own log). Make it ALSO send traces, metrics and logs to the Collector on your
+# machine (the gateway, Module 07):
+#
+#   1. Under "exporters:", add an exporter named  otlp_http/laptop  that sends to
+#        http://host.docker.internal:<your OTEL_HTTP_PORT>        (run: echo $OTEL_HTTP_PORT)
+#      with  tls: insecure: true  (plain HTTP: the gateway is on this machine).
+#   2. Under "service: pipelines:", give each pipeline its exporters. The Collector REPLACES lists,
+#      it does not add to them, so repeat the demo's own exporters:
+#        traces:  debug, span_metrics, otlp_http/laptop
+#        metrics: debug, otlp_http/laptop
+#        logs:    debug, otlp_http/laptop
+#
+# Indentation is 2 spaces. Solution: configs/otel-demo/otelcol-config-extras.yml in the lab.
+
+exporters:
+  # TODO 1
+
+service:
+  pipelines:
+    # TODO 2

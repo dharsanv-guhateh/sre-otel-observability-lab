@@ -15,12 +15,14 @@ check_service() {
   if [ "$(systemctl is-enabled "$1" 2>/dev/null)" = enabled ]; then pass "$1 is enabled at boot"; else bad "$1 is not enabled" "sudo systemctl enable $1 ($2)"; fi
   if [ "$(systemctl is-active "$1" 2>/dev/null)" = active ]; then pass "$1 is running"; else bad "$1 is not running" "sudo journalctl -u $1 -n 50 ($2)"; fi
 }
-# check_local_port PORT: something listens, and only on 127.0.0.1
+# check_local_port PORT [ALSO_ADDR]: something listens, and only on 127.0.0.1 (and ALSO_ADDR, if given)
 check_local_port() {
-  local l; l="$(ss -ltnH "sport = :$1" | awk '{print $4}' | sort -u | tr '\n' ' ')"
+  local l allowed='127\.0\.0\.1|\[::ffff:127\.0\.0\.1\]' where="127.0.0.1"
+  [ -n "${2:-}" ] && allowed="${allowed}|${2//./\\.}" && where="127.0.0.1 and $2"
+  l="$(ss -ltnH "sport = :$1" | awk '{print $4}' | sort -u | tr '\n' ' ')"
   if [ -z "$l" ]; then bad "nothing listens on port $1" "is the service running?"
-  elif grep -qvE '^(127\.0\.0\.1|\[::ffff:127\.0\.0\.1\]):' <<<"$(tr ' ' '\n' <<<"$l" | sed '/^$/d')"; then bad "port $1 listens on: ${l}" "it must listen on 127.0.0.1 only"
-  else pass "port $1 listens on 127.0.0.1 only"; fi
+  elif grep -qvE "^(${allowed}):" <<<"$(tr ' ' '\n' <<<"$l" | sed '/^$/d')"; then bad "port $1 listens on: ${l}" "it must listen on ${where} only"
+  else pass "port $1 listens on ${where} only"; fi
 }
 # check_http NAME URL EXPECTED-CODE
 check_http() {

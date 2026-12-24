@@ -7,7 +7,7 @@ without a restart.
 
 Prometheus is the **metrics database**: it pulls ("scrapes") numbers from targets every 15 seconds
 and keeps them as time series. In this module it scrapes only itself; Module 07 adds the
-OpenTelemetry Collector, which brings PetClinic's and the machine's metrics.
+OpenTelemetry Collector, which brings the shop's and the machine's metrics.
 
 <!-- run: machine -->
 ```bash

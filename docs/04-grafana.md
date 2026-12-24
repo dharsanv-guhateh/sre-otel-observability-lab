@@ -89,7 +89,7 @@ sudo install -d -m 755 /var/lib/grafana/dashboards/sre-lab
 sudo cat /etc/grafana/provisioning/datasources/prometheus.yaml
 ```
 
-The dashboard folder is empty for now: Module 08 puts the PetClinic dashboard there.
+The dashboard folder is empty for now: Module 09 puts the shop's dashboard there.
 
 ## 6. Start it
 

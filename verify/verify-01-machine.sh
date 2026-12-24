@@ -8,9 +8,9 @@ title "Module 01 checks (machine)"
 if [ "${ID:-}" = ubuntu ]; then pass "Ubuntu ${VERSION_ID}"; else bad "this is ${PRETTY_NAME:-unknown}, not Ubuntu" "the lab is written for Ubuntu"; fi
 if [ "$(ps -p 1 -o comm=)" = systemd ]; then pass "systemd is running (PID 1)"; else bad "PID 1 is $(ps -p 1 -o comm=), not systemd" "WSL: /etc/wsl.conf [boot] systemd=true, then wsl --shutdown (step 1)"; fi
 mem_gb="$(awk '/MemTotal/ {printf "%d", $2/1024/1024 + 0.5}' /proc/meminfo)"
-if [ "$mem_gb" -ge 7 ]; then pass "RAM: ${mem_gb} GB"; elif [ "$mem_gb" -ge 5 ]; then warn "RAM: ${mem_gb} GB" "tight: the whole lab uses about 3 GB; close other programs"; else bad "RAM: ${mem_gb} GB" "the lab needs about 3 GB free; 8 GB recommended"; fi
+if [ "$mem_gb" -ge 14 ]; then pass "RAM: ${mem_gb} GB"; elif [ "$mem_gb" -ge 7 ]; then warn "RAM: ${mem_gb} GB" "enough for the demo's minimal mode (about 5-6 GB in total); close other programs"; else bad "RAM: ${mem_gb} GB" "the lab needs about 6 GB; 16 GB recommended"; fi
 disk_gb="$(df -BG --output=avail "$HOME" | tail -n 1 | tr -dc 0-9)"
-if [ "$disk_gb" -ge 15 ]; then pass "free disk: ${disk_gb} GB"; else warn "free disk: ${disk_gb} GB" "15 GB recommended"; fi
+if [ "$disk_gb" -ge 30 ]; then pass "free disk: ${disk_gb} GB"; else warn "free disk: ${disk_gb} GB" "30 GB recommended (container images, OpenSearch, Prometheus)"; fi
 for c in curl jq git openssl gpg ss tar; do
   if command -v "$c" >/dev/null; then pass "command $c is installed"; else bad "command $c is missing" "step 2"; fi
 done

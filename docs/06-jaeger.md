@@ -5,7 +5,8 @@
 YAML file, and run it as a hardened systemd service with a memory limit.
 
 Jaeger stores and shows **traces**: the path of one request through the application, step by step,
-with the time of each step. From Module 08 on, every PetClinic request becomes a trace.
+with the time of each step. From Module 08 on, every request in the shop becomes a trace, across
+all the services it passes through.
 
 <!-- run: machine -->
 ```bash
@@ -95,7 +96,7 @@ Open **http://localhost:16686** (your `JAEGER_UI_PORT`): the search page, with n
 choose yet.
 
 **About Grafana and Jaeger:** Grafana's Jaeger data source uses Jaeger's older API, which Jaeger v2
-in this setup does not serve. The PetClinic dashboard (Module 08) therefore **links** to the Jaeger
+in this setup does not serve. The shop dashboard (Module 09) therefore **links** to the Jaeger
 UI instead of showing traces inside Grafana.
 
 ## 6. Check your work

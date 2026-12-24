@@ -1,0 +1,18 @@
+# src/otel-collector/otelcol-config-extras.yml - SRE lab, Module 08: the solution (rendered).
+# The demo's Collector (the agent) also sends everything to the lab's Collector (the gateway).
+exporters:
+  otlp_http/laptop:
+    endpoint: http://host.docker.internal:@OTEL_HTTP_PORT@
+    tls:
+      insecure: true
+    sending_queue:
+      batch:
+
+service:
+  pipelines:
+    traces:
+      exporters: [debug, span_metrics, otlp_http/laptop]
+    metrics:
+      exporters: [debug, otlp_http/laptop]
+    logs:
+      exporters: [debug, otlp_http/laptop]

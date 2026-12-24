@@ -19,7 +19,8 @@ grep -qi microsoft /proc/version && echo "This is WSL" || echo "This is not WSL"
 echo "PID 1 is: $(ps -p 1 -o comm=)"
 ```
 
-Compare with the table in [Module 00](00-overview.md): Ubuntu, 8 GB RAM (WSL: 6 GB), 15 GB free disk.
+Compare with the table in [Module 00](00-overview.md): Ubuntu, 16 GB RAM (8 GB works with the demo's
+minimal mode; on WSL give it at least 8 GB), 30 GB free disk.
 The last line must say **`systemd`**: every tool of the lab runs as a systemd service.
 
 **On WSL, PID 1 is `init`, not `systemd`?** Turn systemd on, then restart WSL:
@@ -126,4 +127,4 @@ second one get, and where would you find it for a systemd service?
 
 Every line must be `[ OK ]` (a `[WARN]` is advice, not a failure).
 
-**Next:** [Module 02 - The application: Spring PetClinic](02-petclinic-app.md)
+**Next:** [Module 02 - The application: the OpenTelemetry Demo shop](02-otel-demo-app.md)

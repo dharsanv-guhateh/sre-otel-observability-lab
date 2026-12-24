@@ -1,0 +1,42 @@
+# /etc/grafana/provisioning/alerting/sre-lab.yaml - SRE lab. Installed by Module 10 ("alerts as code").
+# The same rule you click together in Module 10, as a file: reviewed in git, the same on every server.
+apiVersion: 1
+groups:
+  - orgId: 1
+    name: shop-slo
+    folder: SRE lab
+    interval: 30s                  # evaluate every 30 seconds
+    rules:
+      - uid: payment-error-rate
+        title: Payment error rate above 5%
+        condition: C
+        data:
+          # A: the share of payment requests that fail, over the last 2 minutes (0.05 = 5%).
+          # "or vector(0)": no errors at all gives 0, not "no data".
+          - refId: A
+            relativeTimeRange: { from: 300, to: 0 }
+            datasourceUid: lab-prometheus
+            model:
+              refId: A
+              instant: true
+              expr: >-
+                (sum(rate(traces_span_metrics_calls_total{service_name="payment", span_kind="SPAN_KIND_SERVER", status_code="STATUS_CODE_ERROR"}[2m])) or vector(0))
+                / sum(rate(traces_span_metrics_calls_total{service_name="payment", span_kind="SPAN_KIND_SERVER"}[2m]))
+          # C: the condition: fire when A is above 0.05.
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: gt, params: [0.05] }
+        for: 1m                    # must stay above 5% for 1 minute: no alert for one bad request
+        noDataState: OK
+        execErrState: Error
+        labels:
+          severity: page
+          service: payment
+        annotations:
+          summary: "Payment: {{ humanizePercentage $values.A.Value }} of the requests fail"
+          description: "Check the Shop RED dashboard, then the failing payment traces in Jaeger."

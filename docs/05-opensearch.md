@@ -5,7 +5,7 @@
 security with your own certificate authority, certificates and users, size it for a laptop, run it
 as a systemd service, check it like an operator, and give Grafana a read-only user.
 
-OpenSearch stores the **logs**: from Module 08 on, every log line of PetClinic arrives here through
+OpenSearch stores the **logs**: from Module 08 on, every log line of the shop arrives here through
 the OpenTelemetry Collector, with the trace ID of the request that wrote it.
 
 <!-- run: machine -->
