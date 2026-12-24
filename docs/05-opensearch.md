@@ -10,8 +10,8 @@ the OpenTelemetry Collector, with the trace ID of the request that wrote it.
 
 <!-- run: machine -->
 ```bash
-source ~/sre-otel-observability-lab/bin/lab-env.sh
-cd ~/sre-otel-observability-lab
+source "$LAB_DIR/bin/lab-env.sh"
+cd "$LAB_DIR"
 ```
 
 ## 1. Choose the ports
@@ -369,7 +369,7 @@ The data source has nothing to show yet: the Collector writes the first logs in 
 
 <!-- run: machine -->
 ```bash
-~/sre-otel-observability-lab/verify/verify-05-opensearch.sh
+"$LAB_DIR"/verify/verify-05-opensearch.sh
 ```
 
 It asks for the admin password (or reads `OS_ADMIN_PW`). Every line must be `[ OK ]`.

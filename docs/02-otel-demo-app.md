@@ -12,8 +12,8 @@ Module 08 connects the shop to them.
 
 <!-- run: machine -->
 ```bash
-source ~/sre-otel-observability-lab/bin/lab-env.sh
-cd ~/sre-otel-observability-lab
+source "$LAB_DIR/bin/lab-env.sh"
+cd "$LAB_DIR"
 ```
 
 ## 1. Docker Engine
@@ -179,7 +179,7 @@ which languages are they written? (Look at `src/` in the demo.)
 
 <!-- run: machine -->
 ```bash
-~/sre-otel-observability-lab/verify/verify-02-demo.sh
+"$LAB_DIR"/verify/verify-02-demo.sh
 ```
 
 To stop the shop: `demo_compose down` (your changes stay). To start it again: `demo_compose up -d`.

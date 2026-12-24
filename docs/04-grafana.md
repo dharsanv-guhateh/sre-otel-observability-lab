@@ -7,8 +7,8 @@ ever appearing on a command line, and connect it to Prometheus.
 
 <!-- run: machine -->
 ```bash
-source ~/sre-otel-observability-lab/bin/lab-env.sh
-cd ~/sre-otel-observability-lab
+source "$LAB_DIR/bin/lab-env.sh"
+cd "$LAB_DIR"
 ```
 
 ## 1. Choose the port
@@ -134,7 +134,7 @@ database that provisioning cannot bring back?
 
 <!-- run: machine -->
 ```bash
-~/sre-otel-observability-lab/verify/verify-04-grafana.sh
+"$LAB_DIR"/verify/verify-04-grafana.sh
 ```
 
 **Next:** [Module 05 - OpenSearch](05-opensearch.md)

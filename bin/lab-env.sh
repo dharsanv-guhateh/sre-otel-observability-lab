@@ -1,12 +1,16 @@
 #!/usr/bin/env bash
 # bin/lab-env.sh - load it at the start of every module:
 #
-#     source ~/sre-otel-observability-lab/bin/lab-env.sh
+#     source "$LAB_DIR/bin/lab-env.sh"
+#
+# LAB_DIR is the folder you cloned the lab into (Module 01 saves it in ~/.bashrc). This file finds
+# it by itself from its own location, so the lab works in any folder.
 #
 # It loads the tool versions (versions.env in the lab) and your choices (ports, in ~/sre-lab.env),
 # and adds a few small helpers. Read it: it installs nothing and changes nothing except ~/sre-lab.env.
 
-LAB_DIR="${HOME}/sre-otel-observability-lab"
+LAB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+export LAB_DIR
 LAB_ENV_FILE="${HOME}/sre-lab.env"
 touch "$LAB_ENV_FILE"
 set -a

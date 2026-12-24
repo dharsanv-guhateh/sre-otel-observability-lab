@@ -16,8 +16,8 @@ storage. The shop's code and the tools stay untouched: only the agent's export s
 
 <!-- run: machine -->
 ```bash
-source ~/sre-otel-observability-lab/bin/lab-env.sh
-cd ~/sre-otel-observability-lab
+source "$LAB_DIR/bin/lab-env.sh"
+cd "$LAB_DIR"
 ```
 
 ## 1. The road between them
@@ -123,8 +123,19 @@ q 'sum by (exporter) (otelcol_exporter_send_failed_spans_total) + sum by (export
 
 ## 5. The shop in every tool
 
+The **span metrics** (requests, errors and duration per service, made from the traces) come last:
+the demo's `span_metrics` connector adds the spans up and sends the totals only **once a minute**,
+and Prometheus scrapes the gateway every 15 seconds. Right after a restart of the demo's Collector
+they can take up to 2 minutes; the first lines of the block wait for them.
+
 <!-- run: machine -->
 ```bash
+echo "waiting for the first span metrics (sent once a minute)..."
+for i in $(seq 1 24); do
+  [ -n "$(curl -s "http://localhost:${PROM_PORT}/api/v1/query" --data-urlencode 'query=count(traces_span_metrics_calls_total)' | jq -r '.data.result[]?.value[1]')" ] && break
+  sleep 10
+done
+sleep 30   # a rate needs at least two scrapes
 q() { curl -s "http://localhost:${PROM_PORT}/api/v1/query" --data-urlencode "query=$1" | jq -r '.data.result[] | "\(.metric | del(.__name__) | tostring)  \(.value[1])"'; }
 echo "--- Jaeger: services that sent traces"
 curl -s "http://localhost:${JAEGER_UI_PORT}/api/v3/services" | jq -r '.services | join(", ")'
@@ -158,7 +169,7 @@ look for `container_*`, `redis_*` and `postgresql_*` in Prometheus. Which receiv
 
 <!-- run: machine -->
 ```bash
-~/sre-otel-observability-lab/verify/verify-08-demo-telemetry.sh
+"$LAB_DIR"/verify/verify-08-demo-telemetry.sh
 ```
 
 **Next:** [Module 09 - Dashboards in Grafana](09-grafana-dashboards.md)

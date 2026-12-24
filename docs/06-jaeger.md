@@ -10,8 +10,8 @@ all the services it passes through.
 
 <!-- run: machine -->
 ```bash
-source ~/sre-otel-observability-lab/bin/lab-env.sh
-cd ~/sre-otel-observability-lab
+source "$LAB_DIR/bin/lab-env.sh"
+cd "$LAB_DIR"
 ```
 
 ## 1. Choose the ports
@@ -103,7 +103,7 @@ UI instead of showing traces inside Grafana.
 
 <!-- run: machine -->
 ```bash
-~/sre-otel-observability-lab/verify/verify-06-jaeger.sh
+"$LAB_DIR"/verify/verify-06-jaeger.sh
 ```
 
 **Next:** [Module 07 - The OpenTelemetry Collector](07-otel-collector.md)

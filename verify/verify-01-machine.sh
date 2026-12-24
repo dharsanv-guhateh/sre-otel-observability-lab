@@ -15,6 +15,6 @@ for c in curl jq git openssl gpg ss tar; do
   if command -v "$c" >/dev/null; then pass "command $c is installed"; else bad "command $c is missing" "step 2"; fi
 done
 if git -C "$LAB_DIR" rev-parse --git-dir >/dev/null 2>&1; then pass "lab files in ${LAB_DIR} ($(git -C "$LAB_DIR" log -1 --format=%h))"; else bad "${LAB_DIR} is not a git clone" "step 3"; fi
-if grep -q 'sre-otel-observability-lab/bin/lab-env.sh' ~/.bashrc; then pass "~/.bashrc loads the lab helpers"; else bad "~/.bashrc does not load lab-env.sh" "step 4"; fi
+if grep -qxF "export LAB_DIR=$(printf %q "$LAB_DIR")   # sre-lab" ~/.bashrc && grep -q 'bin/lab-env.sh"   # sre-lab$' ~/.bashrc; then pass "~/.bashrc sets LAB_DIR=${LAB_DIR} and loads the lab helpers"; else bad "~/.bashrc does not set LAB_DIR=${LAB_DIR} or load lab-env.sh" "step 4"; fi
 if [ -f /var/run/reboot-required ]; then warn "a reboot is pending" "sudo reboot (WSL: wsl --shutdown)"; fi
 result

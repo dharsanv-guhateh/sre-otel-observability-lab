@@ -8,8 +8,8 @@ version, which is installed from a file.
 
 <!-- run: machine -->
 ```bash
-source ~/sre-otel-observability-lab/bin/lab-env.sh
-cd ~/sre-otel-observability-lab
+source "$LAB_DIR/bin/lab-env.sh"
+cd "$LAB_DIR"
 lab_urls
 ```
 
@@ -112,7 +112,7 @@ To get a dashboard's JSON out of Grafana: *Share > Export > Save to file* (or th
 
 <!-- run: machine -->
 ```bash
-~/sre-otel-observability-lab/verify/verify-09-dashboards.sh
+"$LAB_DIR"/verify/verify-09-dashboards.sh
 ```
 
 **Next:** [Module 10 - Alerts, and a real incident](10-alerts-and-incidents.md)

@@ -23,8 +23,8 @@ passwords stay in **one** place, on this machine. Applications only need to know
 
 <!-- run: machine -->
 ```bash
-source ~/sre-otel-observability-lab/bin/lab-env.sh
-cd ~/sre-otel-observability-lab
+source "$LAB_DIR/bin/lab-env.sh"
+cd "$LAB_DIR"
 ```
 
 ## 1. Choose the ports
@@ -238,7 +238,7 @@ OpenSearch again. Which Collector metric would show the problem in Prometheus? (
 
 <!-- run: machine -->
 ```bash
-~/sre-otel-observability-lab/verify/verify-07-collector.sh
+"$LAB_DIR"/verify/verify-07-collector.sh
 ```
 
 **Next:** [Module 08 - Connect the shop](08-connect-the-demo.md)

@@ -7,8 +7,8 @@ the logs, fix it, and watch the alert resolve.
 
 <!-- run: machine -->
 ```bash
-source ~/sre-otel-observability-lab/bin/lab-env.sh
-cd ~/sre-otel-observability-lab
+source "$LAB_DIR/bin/lab-env.sh"
+cd "$LAB_DIR"
 ```
 
 ## 1. What deserves an alert?
@@ -152,7 +152,7 @@ Write one more alert rule for the one it misses.
 
 <!-- run: machine -->
 ```bash
-~/sre-otel-observability-lab/verify/verify-10-alerts.sh
+"$LAB_DIR"/verify/verify-10-alerts.sh
 ```
 
 That is the complete lab: an application, five tools installed and configured by you, telemetry from

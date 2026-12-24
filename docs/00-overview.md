@@ -119,8 +119,9 @@ Then, in Windows PowerShell: `wsl --shutdown`, and open Ubuntu again.
 
 - Run the commands **in order**, in a terminal on the lab machine. Each code block is safe to copy
   as a whole.
-- `source ~/sre-otel-observability-lab/bin/lab-env.sh` at the start of each module loads your
-  ports and a few helpers (`choose_port`, `render`, `lab_urls`). Read that file: it is short.
+- `source "$LAB_DIR/bin/lab-env.sh"` at the start of each module loads your ports and a few
+  helpers (`choose_port`, `render`, `lab_urls`). `LAB_DIR` is the folder you cloned the lab into
+  (Module 01; the default is `~/sre-otel-observability-lab`). Read that file: it is short.
 - Files in `configs/` are the real configuration files. Some contain `@NAME@` placeholders (a port
   you chose); `render` fills them in before they are installed.
 - **Questions** in the text are for discussion: there is no single right answer.

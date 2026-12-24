@@ -49,26 +49,35 @@ If the upgrade installed a new kernel, `/var/run/reboot-required` exists: reboot
 
 ## 3. Get the lab files
 
-The same command works on a new machine (it clones) and on one that already has the lab (it
-updates it, and never overwrites your own changes):
+Choose the folder for the lab: `LAB_DIR`. The default is `~/sre-otel-observability-lab`; any other
+folder works too. The same command works on a new machine (it clones) and on one that already has
+the lab (it updates it, and never overwrites your own changes). If the folder already holds
+something else (for example a clone of another branch of this repository), it stops and changes
+nothing: set `LAB_DIR` to another folder and run the block again.
 
 <!-- run: skip-test (the test harness copies the repository) -->
 ```bash
+LAB_DIR=~/sre-otel-observability-lab          # or another folder, e.g. LAB_DIR=~/sre-otel-production-lab
+LAB_BRANCH=sre-otel-production-linux
 LAB_REPO=https://github.com/dharsanv-guhateh/sre-otel-observability-lab.git
-if [ -d ~/sre-otel-observability-lab/.git ]; then
-  echo "The lab is already here: updating it"
-  git -C ~/sre-otel-observability-lab pull --ff-only
+if [ ! -e "$LAB_DIR" ]; then
+  echo "New machine: cloning the lab into ${LAB_DIR}"
+  git clone --branch "$LAB_BRANCH" "$LAB_REPO" "$LAB_DIR"
+  git -C "$LAB_DIR" log -1 --format='Lab version: %h (%cd) %s'
+elif [ "$(git -C "$LAB_DIR" branch --show-current 2>/dev/null)" = "$LAB_BRANCH" ]; then
+  echo "The lab is already in ${LAB_DIR}: updating it"
+  git -C "$LAB_DIR" pull --ff-only
+  git -C "$LAB_DIR" log -1 --format='Lab version: %h (%cd) %s'
 else
-  echo "New machine: cloning the lab"
-  git clone --branch sre-otel-production-linux "$LAB_REPO" ~/sre-otel-observability-lab
+  echo "STOP: ${LAB_DIR} exists and is not this lab (branch ${LAB_BRANCH}). Nothing was changed."
+  echo "      Set LAB_DIR to another folder, e.g. LAB_DIR=~/sre-otel-production-lab, and run this block again."
 fi
-git -C ~/sre-otel-observability-lab log -1 --format='Lab version: %h (%cd) %s'
 ```
 
 If `git clone` asks for a **username**, the repository is private: ask your trainer for access
 (then sign in with a GitHub personal access token as the password), or for a copy of the files.
 If `git pull` refuses because of *local changes*, you edited a lab file: see them with
-`git -C ~/sre-otel-observability-lab status`.
+`git -C "$LAB_DIR" status`.
 
 ## 4. Load the lab helpers
 
@@ -77,17 +86,21 @@ first: it is short, and it installs nothing.
 
 <!-- run: machine -->
 ```bash
-cat ~/sre-otel-observability-lab/bin/lab-env.sh
-cat ~/sre-otel-observability-lab/versions.env
+cat "$LAB_DIR/bin/lab-env.sh"
+cat "$LAB_DIR/versions.env"
 ```
 
-Load it in every new terminal automatically (add it once to `~/.bashrc`), and now:
+Save the lab folder in `~/.bashrc`, so every new terminal knows `LAB_DIR` and loads the helpers;
+then load them now. The two lines end with `# sre-lab`: running the block again replaces them, it
+does not add them twice.
 
 <!-- run: machine -->
 ```bash
-grep -q 'sre-otel-observability-lab/bin/lab-env.sh' ~/.bashrc \
-  || echo 'source ~/sre-otel-observability-lab/bin/lab-env.sh' >> ~/.bashrc
-source ~/sre-otel-observability-lab/bin/lab-env.sh
+sed -i '/# sre-lab$/d' ~/.bashrc
+printf 'export LAB_DIR=%q   # sre-lab\nsource "$LAB_DIR/bin/lab-env.sh"   # sre-lab\n' "$LAB_DIR" >> ~/.bashrc
+grep '# sre-lab$' ~/.bashrc
+source "$LAB_DIR/bin/lab-env.sh"
+echo "LAB_DIR=${LAB_DIR}"
 type choose_port render lab_urls | grep 'is a function'
 ```
 
@@ -122,7 +135,7 @@ second one get, and where would you find it for a systemd service?
 
 <!-- run: machine -->
 ```bash
-~/sre-otel-observability-lab/verify/verify-01-machine.sh
+"$LAB_DIR"/verify/verify-01-machine.sh
 ```
 
 Every line must be `[ OK ]` (a `[WARN]` is advice, not a failure).

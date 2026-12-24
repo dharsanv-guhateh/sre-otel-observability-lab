@@ -45,8 +45,9 @@ Other branches of this repository:
 
 ## How to work through a module
 
-- **Start every module with** `source ~/sre-otel-observability-lab/bin/lab-env.sh` (Module 01 also
-  adds it to `~/.bashrc`). It loads the versions (`versions.env`), your ports (`~/sre-lab.env`) and
+- **Start every module with** `source "$LAB_DIR/bin/lab-env.sh"`. `LAB_DIR` is the folder the lab
+  is cloned into: `~/sre-otel-observability-lab` by default, any other folder works (Module 01 saves
+  it in `~/.bashrc`). It loads the versions (`versions.env`), your ports (`~/sre-lab.env`) and
   a few helpers: `choose_port`, `render`, `wait_http`, `os_curl`, `grafana_curl`, `demo_compose`,
   `lab_urls`.
 - **Ports are checked before every install.** If a default port is busy, `choose_port` takes the
@@ -73,8 +74,9 @@ Other branches of this repository:
 ## Notes for instructors
 
 - **Tested** (2026-12-24): Modules 01 to 10 were run block by block, exactly as written, on a fresh
-  systemd-enabled Ubuntu 24.04 container with Docker Engine inside, standing in for a laptop; every
-  check script passes. Steps done by clicking in the browser (building the dashboard in Module 09,
+  systemd-enabled Ubuntu 24.04 container with Docker Engine inside, standing in for a laptop, with
+  the lab cloned into a non-default folder (`LAB_DIR=~/sre-otel-production-lab`) next to another
+  branch's checkout in `~/sre-otel-observability-lab`; every check script passes. Steps done by clicking in the browser (building the dashboard in Module 09,
   the alert rule in Module 10, the feature-flag page) are **not** automatically tested; their
   results are tested through the same files and APIs. **Not tested:** WSL 2 and a real laptop
   (browser access, `localhost` forwarding from Windows), arm64, Ubuntu 22.04, the demo's full mode,

@@ -15,7 +15,7 @@ done
 svcs="$(curl -s "http://localhost:${JAEGER_UI_PORT}/api/v3/services" | jq -r '.services | length')"
 if [ "${svcs:-0}" -ge 5 ]; then pass "Jaeger: ${svcs} services with traces"; else bad "Jaeger: ${svcs:-0} services" "traces pipeline"; fi
 r="$(prom_query 'count(count by (service_name) (traces_span_metrics_calls_total{span_kind="SPAN_KIND_SERVER"}))')"
-if [ -n "$r" ]; then pass "Prometheus: span metrics for ${r} services"; else bad "no traces_span_metrics_calls_total in Prometheus" "span_metrics in the traces pipeline (step 2)"; fi
+if [ -n "$r" ]; then pass "Prometheus: span metrics for ${r} services"; else bad "no traces_span_metrics_calls_total in Prometheus" "they come once a minute: wait 2 minutes and run this again; still none? span_metrics in the traces pipeline (step 2)"; fi
 l="$(os_curl '/ss4o_logs-*/_count?q=traceId:*' | jq -r '.count // 0')"
 if [ "${l:-0}" -ge 10 ]; then pass "OpenSearch: ${l} log records with a trace ID"; else bad "OpenSearch: ${l:-0} log records with a trace ID" "logs pipeline"; fi
 f="$(prom_query 'sum(otelcol_exporter_send_failed_spans_total) + sum(otelcol_exporter_send_failed_log_records_total)')"
