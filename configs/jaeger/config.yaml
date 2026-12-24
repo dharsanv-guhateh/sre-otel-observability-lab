@@ -1,0 +1,45 @@
+# /etc/jaeger/config.yaml - SRE lab: Jaeger v2, all in one process. Installed by Module 06 (rendered).
+# Jaeger v2 is built on the OpenTelemetry Collector, so this file looks like a Collector config.
+#
+# Traces are kept in memory, at most 10,000: light on a laptop, but gone when Jaeger restarts.
+# In production, jaeger_storage points to OpenSearch, Elasticsearch or Cassandra instead.
+service:
+  extensions: [jaeger_storage, jaeger_query]
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [batch]
+      exporters: [jaeger_storage_exporter]
+  telemetry:
+    metrics:
+      level: none          # no internal metrics server (it would want port 8888, like the Collector)
+    logs:
+      level: info
+
+extensions:
+  jaeger_storage:
+    backends:
+      memstore:
+        memory:
+          max_traces: 10000
+  jaeger_query:
+    storage:
+      traces: memstore
+    http:
+      endpoint: 127.0.0.1:@JAEGER_UI_PORT@          # the web UI and its API
+    grpc:
+      endpoint: 127.0.0.1:@JAEGER_QUERY_GRPC_PORT@  # the query API for other programs
+
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        # Only the OpenTelemetry Collector sends here. Not 4317: that is the Collector's own port.
+        endpoint: 127.0.0.1:@JAEGER_OTLP_PORT@
+
+processors:
+  batch:
+
+exporters:
+  jaeger_storage_exporter:
+    trace_storage: memstore

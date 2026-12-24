@@ -1,60 +1,60 @@
-# SRE OpenTelemetry Observability - Production Track (Linux VMs)
+# SRE OpenTelemetry Observability - Production Track (Linux)
 
 Hands-on training for working engineers: build an observability platform for a Java application on
-**Ubuntu 24.04 VMs in OpenStack**, the way an operations team does it in production. You install
-every component from its official repository or release, run it as a **systemd** service under its
-own user, secure it with **TLS and logins**, open only the ports it needs, and verify each step.
-There is no wrapper script: you type every command and see what it does.
+**one Ubuntu machine** (an Ubuntu laptop, Ubuntu in WSL 2 on Windows, or one VM), the way an
+operations team installs it on a server. Every tool comes from its official apt repository or
+release files (checksums checked), runs as a **systemd** service under its own user, listens on
+127.0.0.1 only, and is configured with files in `/etc`. No Docker, no wrapper script: you type every
+command and see what it does.
 
 ```
-  app-vm                                         obs-vm
-  Spring PetClinic + OTel Java agent             OTel Collector (gateway)  :4317 TLS
-  OTel Collector (agent) + host metrics  ---->     -> Prometheus + Alertmanager
-                              OTLP/gRPC + TLS      -> Jaeger (traces stored in OpenSearch)
-                                                   -> OpenSearch (logs, TLS + users)
-                                                 Grafana, behind nginx :443
+  Spring PetClinic + OTel Java agent --OTLP--> OpenTelemetry Collector --> Prometheus <-- Grafana
+                                                  ^   (the only agent)  --> Jaeger
+                       host metrics ---------------+                    --> OpenSearch (TLS + users)
 ```
+
+It stays **light** (about 2.7 GB of RAM with everything running): one OpenTelemetry Collector
+collects the app's traces, metrics and logs and the machine's metrics; there is no other agent.
+
+## Start here
+
+On a new machine, Module 01 clones this repository; on a machine that has it, the same command
+updates it. Then follow the modules in order:
+
+| # | Module | You learn |
+|---|---|---|
+| 00 | [What you build, and on what](docs/00-overview.md) | The setup, ports, machine requirements, WSL 2 |
+| 01 | [Prepare your machine](docs/01-prepare-your-machine.md) | Checks, base tools, clone or update the lab, the lab helpers, `ss` |
+| 02 | [The application: Spring PetClinic](docs/02-petclinic-app.md) | Build from source, choose a free port, run it, open it in the browser, run it as a hardened systemd service that restarts itself |
+| 03 | [Prometheus](docs/03-prometheus.md) | Release binaries with sha256 checks, a systemd unit, retention, `promtool`, reload without restart |
+| 04 | [Grafana](docs/04-grafana.md) | Signed apt repository, version hold, systemd drop-in, provisioning, admin password from a file |
+| 05 | [OpenSearch with TLS and users](docs/05-opensearch.md) | Replacing the demo security, your own CA and certificates, bcrypt users, `securityadmin.sh`, least-privilege users via the REST API |
+| 06 | [Jaeger](docs/06-jaeger.md) | Jaeger v2, one YAML config, memory limits in systemd |
+| 07 | [The OpenTelemetry Collector](docs/07-otel-collector.md) | Receivers, processors, exporters, pipelines, host metrics, secrets in the environment, testing pipelines with `curl` |
+| 08 | [Connect PetClinic](docs/08-instrument-petclinic.md) | The OTel Java agent; one error followed through Prometheus, Jaeger, OpenSearch and Grafana |
+| A | [Two VMs on OpenStack](docs/appendix-a-openstack-two-vms.md) | What changes when the lab is split over two VMs (optional, not tested) |
+
+Planned next: SRE exercises (SLOs, alerts with Alertmanager), incident drills, day-2 operations.
 
 Other branches of this repository:
 
 | Branch | For |
 |---|---|
-| `sre-otel-production-linux` (this one) | Engineers who run services on Linux VMs: production-style setup, step by step |
+| `sre-otel-production-linux` (this one) | Engineers who run services on Linux: production-style setup, step by step |
 | `sre-otel-observability-hands-on` | Classroom lab on a laptop with Docker Compose |
 | `otel-lab-test` | Demo and reference setup |
 
-## Modules
-
-| # | Module | You learn | Status |
-|---|---|---|---|
-| 00 | [Architecture and OpenStack](docs/00-architecture-and-openstack.md) | Why two VMs and two Collectors, security groups, jump host, SSH tunnels | Ready |
-| 01 | [Base server setup](docs/01-base-server-setup.md) | Host names, updates and package holds, UTC time, swap, ufw, your own CA | Ready |
-| 02 | [The application: Spring PetClinic](docs/02-petclinic-app.md) | Build from source, check the port is free, run it, open it through an SSH tunnel, run it as a hardened systemd service that restarts itself | Ready |
-| 03 | [OpenSearch with TLS and users](docs/03-opensearch.md) | apt repository with signing key, replacing the demo security, certificates, bcrypt users, heap, `securityadmin.sh` | Ready |
-| 04 | Prometheus and Alertmanager | Release binaries with sha256 checks, writing systemd units, retention, alert rules | Planned |
-| 05 | Grafana | apt install, provisioning data sources and dashboards from files | Planned |
-| 06 | Jaeger | Traces stored in OpenSearch, a least-privilege OpenSearch user | Planned |
-| 07 | OTel Collector gateway | TLS receiver, exporters to every backend, validate before reload | Planned |
-| 08 | Instrument the app | OTel Java agent on PetClinic, Collector agent with host metrics on app-vm | Planned |
-| 09 | nginx in front | One HTTPS entry point, basic auth for Prometheus and Jaeger | Planned |
-| 10 | SRE exercises | RED dashboard, alerts reaching Alertmanager, error bursts and load spikes | Planned |
-| 11 | Incident drills | Collector down, disk full, OpenSearch red, expired certificate, bad config | Planned |
-| 12 | Day-2 operations | Backups and restore, upgrades, log rotation | Planned |
-| 13 | Ansible | Rebuild both VMs with one playbook | Planned |
-
-The order follows real life: the **application runs first** (Module 02), without any monitoring.
-Then you build the monitoring platform tool by tool (03-07), and finally *onboard* the application
-to it (08).
-
 ## How to work through a module
 
-- **Every command block says which VM it runs on** (`obs-vm`, `app-vm`, both, or your laptop).
-  Connect with `ssh obs` / `ssh app` (Module 00 sets this up).
-- **Start every module with** `source ~/sre-lab.env` (the two private addresses, Module 01).
-- **Read before you run.** The text explains why each command is there; the questions make you
-  look at what it did.
+- **Start every module with** `source ~/sre-otel-observability-lab/bin/lab-env.sh` (Module 01 also
+  adds it to `~/.bashrc`). It loads the versions (`versions.env`), your ports (`~/sre-lab.env`) and
+  a few helpers: `choose_port`, `render`, `wait_http`, `os_curl`, `grafana_curl`, `lab_urls`.
+- **Ports are checked before every install.** If a default port is busy, `choose_port` takes the
+  next free one and every later step uses it. `lab_urls` prints all URLs at any time.
+- **Read before you run.** The text explains why each command is there; the questions make you look
+  at what it did.
 - **End every module with its check script**, for example
-  `~/sre-otel-observability-lab/verify/verify-03-opensearch.sh`. It only reads, never changes
+  `~/sre-otel-observability-lab/verify/verify-05-opensearch.sh`. It only reads, never changes
   anything, and says what to fix.
 
 ## Repository layout
@@ -62,26 +62,39 @@ to it (08).
 ```
 .
 ├── README.md
+├── versions.env                  # The version of every tool, in one place
+├── bin/lab-env.sh                # Helpers loaded at the start of each module
 ├── docs/                         # One runbook per module
-├── configs/                      # Config files the runbooks install (opensearch/, later prometheus/, ...)
+├── configs/                      # The real config files the runbooks install (@NAME@ = your port)
 ├── verify/                       # verify-NN-*.sh: read-only checks, one per module
-├── grafana/dashboards/           # RED + JVM dashboard (Module 05)
-└── reference/native-quickstart/  # The earlier one-command installer (lab.sh) and its exercises, for comparison
+├── grafana/dashboards/           # PetClinic RED + JVM dashboard (Module 08)
+└── reference/native-quickstart/  # The earlier one-command installer (lab.sh), for comparison only
 ```
-
-`reference/native-quickstart/` is the earlier version of this branch: `lab.sh` installs everything on
-one machine with a single command. It is kept to compare with, not to follow.
 
 ## Notes for instructors
 
-- **Tested** (2026-12-24): Modules 01 to 03 were run block by block, exactly as written, on two
-  systemd-enabled Ubuntu 24.04 containers standing in for the two VMs; both check scripts pass.
-  **Not tested:** the OpenStack commands in Module 00 (security groups, servers, floating IP, SSH
-  jump host), the browser step through the SSH tunnel (Module 02) and the extra-disk step in Module 03. Do a first run on your OpenStack before a class.
-- **Security review needed:** the lab runs its own CA (key in `/root/sre-lab-ca` on obs-vm). The
-  OpenSearch admin password is chosen by each student and stored only as a bcrypt hash; the runbook
-  passes it to `curl` on the command line in a few checks (Question 2.4 discusses this).
-- **Versions:** OpenSearch 2.19.9 (the latest 2.19 patch when this was written), Ubuntu 24.04.
-- **PetClinic** is built from the `main` branch of spring-projects/spring-petclinic; Module 02 prints the commit it built.
-- **Sizing:** obs-vm 4 vCPU / 8 GB / 50 GB; app-vm 2 vCPU / 4 GB / 20 GB. OpenSearch alone used about
-  2.5 GB of RAM in the test (2 GB heap).
+- **Tested** (2026-12-24): Modules 01 to 08 were run block by block, exactly as written, on a fresh
+  systemd-enabled Ubuntu 24.04 container standing in for a laptop; every check script passes.
+  **Not tested:** WSL 2 and a real Ubuntu laptop (browser access, `localhost` forwarding from
+  Windows), arm64 machines, Ubuntu 22.04, and Appendix A. Do one run on a student-like laptop
+  before a class.
+- **Repository access:** Module 01 clones over HTTPS. If the repository is private, students need
+  access (a GitHub account with a personal access token) or a copy of the files.
+- **Versions** are in `versions.env`: OpenSearch 2.19.9, Prometheus 3.13.7, Grafana 13.4.1,
+  Jaeger 2.23.0, OpenTelemetry Collector contrib 0.140.0, OTel Java agent 2.34.0. Prometheus 3.13 was
+  chosen because it still gets patch releases while 3.17 is out, which suggests a long-term-support
+  line; check the Prometheus release cycle page before relying on that.
+- **PetClinic** is built from the `main` branch of spring-projects/spring-petclinic; Module 02 prints
+  the commit it built.
+- **Security review needed** before this is used beyond a lab:
+  - the lab CA private key is in `/root/sre-lab-ca` on each student machine;
+  - the OpenSearch and Grafana admin passwords are chosen by the student (`read -s`), kept in shell
+    variables, and passed to `curl` through a file descriptor (`--netrc-file`), never on a command
+    line; OpenSearch stores only a bcrypt hash;
+  - the service passwords (OpenSearch users `grafana` and `otelcol`) are generated with
+    `openssl rand` and stored only in `/etc/grafana/provisioning/datasources/opensearch.yaml` and
+    `/etc/otelcol-contrib/otelcol-contrib.conf` (both mode 640, root and the service's group);
+  - the Grafana admin password file `/etc/grafana/admin-password` stays on disk (mode 640) after
+    the first start;
+  - the Collector talks to Jaeger, and the app to the Collector, without TLS (all on 127.0.0.1).
+- **Memory:** about 2.7 GB with everything running (OpenSearch ~1.7 GB, PetClinic ~0.6 GB).

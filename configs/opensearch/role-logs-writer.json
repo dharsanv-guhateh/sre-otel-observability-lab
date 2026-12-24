@@ -1,0 +1,10 @@
+{
+  "description": "SRE lab: the OpenTelemetry Collector writes logs to ss4o_logs-* indices",
+  "cluster_permissions": ["cluster_monitor", "indices:data/write/bulk"],
+  "index_permissions": [
+    {
+      "index_patterns": ["ss4o_logs-*"],
+      "allowed_actions": ["create_index", "indices:admin/mapping/put", "write"]
+    }
+  ]
+}

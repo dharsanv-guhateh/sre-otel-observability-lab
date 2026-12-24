@@ -1,0 +1,16 @@
+# /etc/prometheus/scrape.d/otel-collector.yml - SRE lab. Installed by Module 07.
+
+scrape_configs:
+  # Application and host metrics, published by the Collector's prometheus exporter.
+  # honor_labels: keep the job label the Collector sets (job="spring-petclinic", from the app's
+  # service.name). Without it, Prometheus overwrites it with "otel-collector" and moves the
+  # original to exported_job. Host metrics carry no job label, so they get job="otel-collector".
+  - job_name: otel-collector
+    honor_labels: true
+    static_configs:
+      - targets: ["127.0.0.1:@OTEL_PROM_PORT@"]
+
+  # The Collector's own health: received, sent, refused and dropped data, queue sizes.
+  - job_name: otel-collector-internal
+    static_configs:
+      - targets: ["127.0.0.1:@OTEL_METRICS_PORT@"]

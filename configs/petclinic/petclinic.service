@@ -1,4 +1,4 @@
-# /etc/systemd/system/petclinic.service - SRE lab: Spring PetClinic on app-vm.
+# /etc/systemd/system/petclinic.service - SRE lab: Spring PetClinic.
 # Installed by Module 02. Settings (port, memory) are in /etc/petclinic/petclinic.env.
 
 [Unit]

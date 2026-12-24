@@ -1,0 +1,35 @@
+# /etc/systemd/system/prometheus.service - SRE lab. Installed by Module 03 (rendered).
+
+[Unit]
+Description=Prometheus (SRE lab)
+Documentation=https://prometheus.io/docs/
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=prometheus
+Group=prometheus
+# 127.0.0.1 only: nothing outside this machine can reach Prometheus.
+# Retention: whichever limit comes first, 7 days or 1 GB on disk.
+ExecStart=/usr/local/bin/prometheus \
+  --config.file=/etc/prometheus/prometheus.yml \
+  --storage.tsdb.path=/var/lib/prometheus \
+  --storage.tsdb.retention.time=7d \
+  --storage.tsdb.retention.size=1GB \
+  --web.listen-address=127.0.0.1:@PROM_PORT@
+# "systemctl reload prometheus" sends SIGHUP: Prometheus re-reads its config without a restart.
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=5
+
+# Hardening: read-only system, writable data directory only.
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/prometheus
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+
+[Install]
+WantedBy=multi-user.target

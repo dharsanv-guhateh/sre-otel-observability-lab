@@ -1,0 +1,27 @@
+# /etc/systemd/system/jaeger.service - SRE lab. Installed by Module 06.
+
+[Unit]
+Description=Jaeger v2 (SRE lab)
+Documentation=https://www.jaegertracing.io/docs/
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=jaeger
+Group=jaeger
+ExecStart=/usr/local/bin/jaeger --config /etc/jaeger/config.yaml
+# A soft memory limit for the Go runtime, and a hard one from the kernel.
+Environment=GOMEMLIMIT=400MiB
+MemoryMax=512M
+Restart=on-failure
+RestartSec=5
+
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+
+[Install]
+WantedBy=multi-user.target

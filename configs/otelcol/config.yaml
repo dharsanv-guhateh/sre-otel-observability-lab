@@ -1,0 +1,97 @@
+# /etc/otelcol-contrib/config.yaml - SRE lab: the only telemetry agent on the machine.
+# Installed by Module 07 (rendered). Check it with:
+#   sudo -u otelcol-contrib otelcol-contrib validate --config=/etc/otelcol-contrib/config.yaml
+#
+#   PetClinic --OTLP--> receivers --> processors --> exporters --> Prometheus (metrics, pulled)
+#   this host --hostmetrics-------^                               Jaeger     (traces, pushed)
+#                                                                 OpenSearch (logs, pushed)
+
+extensions:
+  # GET http://127.0.0.1:@OTEL_HEALTH_PORT@/ answers 200 while the Collector is healthy.
+  health_check:
+    endpoint: 127.0.0.1:@OTEL_HEALTH_PORT@
+  # The OpenSearch login. The password comes from the environment (otelcol-contrib.conf), not this file.
+  basicauth/opensearch:
+    client_auth:
+      username: otelcol
+      password: ${env:OPENSEARCH_PASSWORD}
+
+receivers:
+  # Applications send traces, metrics and logs here (OpenTelemetry protocol).
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 127.0.0.1:@OTEL_GRPC_PORT@
+      http:
+        endpoint: 127.0.0.1:@OTEL_HTTP_PORT@
+  # Host metrics, read from /proc and /sys: replaces a separate node_exporter.
+  hostmetrics:
+    collection_interval: 30s
+    scrapers:
+      cpu:
+      load:
+      memory:
+      network:
+      paging:
+      filesystem:
+        exclude_fs_types:
+          fs_types: [autofs, binfmt_misc, cgroup2, configfs, debugfs, devpts, devtmpfs, fusectl, mqueue, nsfs, overlay, proc, procfs, pstore, securityfs, squashfs, sysfs, tmpfs, tracefs]
+          match_type: strict
+
+processors:
+  # First in every pipeline: refuse data before the Collector runs out of memory.
+  memory_limiter:
+    check_interval: 1s
+    limit_mib: 300
+    spike_limit_mib: 60
+  # Adds host.name to host metrics.
+  resourcedetection:
+    detectors: [system]
+  # Send in batches: fewer, bigger requests.
+  batch:
+
+exporters:
+  # Metrics: published on a page that Prometheus scrapes (pull).
+  prometheus:
+    endpoint: 127.0.0.1:@OTEL_PROM_PORT@
+  # Traces: pushed to Jaeger over OTLP. Plain gRPC: both ends are on 127.0.0.1.
+  otlp/jaeger:
+    endpoint: 127.0.0.1:@JAEGER_OTLP_PORT@
+    tls:
+      insecure: true
+  # Logs: pushed to OpenSearch over HTTPS. The lab CA is in the system trust store (Module 05),
+  # so the certificate is checked without extra settings.
+  opensearch:
+    http:
+      endpoint: https://localhost:@OS_PORT@
+      auth:
+        authenticator: basicauth/opensearch
+
+service:
+  extensions: [health_check, basicauth/opensearch]
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [memory_limiter, batch]
+      exporters: [otlp/jaeger]
+    metrics:
+      receivers: [otlp]
+      processors: [memory_limiter, batch]
+      exporters: [prometheus]
+    metrics/host:
+      receivers: [hostmetrics]
+      processors: [memory_limiter, resourcedetection, batch]
+      exporters: [prometheus]
+    logs:
+      receivers: [otlp]
+      processors: [memory_limiter, batch]
+      exporters: [opensearch]
+  telemetry:
+    # The Collector's own metrics, for Prometheus (job otel-collector-internal).
+    metrics:
+      readers:
+        - pull:
+            exporter:
+              prometheus:
+                host: 127.0.0.1
+                port: @OTEL_METRICS_PORT@

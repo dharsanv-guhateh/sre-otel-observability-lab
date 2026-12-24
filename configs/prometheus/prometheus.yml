@@ -1,0 +1,18 @@
+# /etc/prometheus/prometheus.yml - SRE lab. Installed by Module 03 (rendered: @...@ = your ports).
+# Check it with: promtool check config /etc/prometheus/prometheus.yml
+# Reload it without a restart: sudo systemctl reload prometheus
+
+global:
+  scrape_interval: 15s       # how often Prometheus pulls metrics from each target
+  evaluation_interval: 15s   # how often it evaluates recording and alerting rules
+
+# Every file in scrape.d/ adds scrape jobs. Module 07 drops the OpenTelemetry Collector's job there,
+# so this file never needs to change when a new target appears.
+scrape_config_files:
+  - /etc/prometheus/scrape.d/*.yml
+
+scrape_configs:
+  # Prometheus scrapes its own metrics: the first target of every Prometheus server.
+  - job_name: prometheus
+    static_configs:
+      - targets: ["127.0.0.1:@PROM_PORT@"]

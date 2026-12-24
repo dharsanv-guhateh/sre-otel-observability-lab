@@ -1,8 +1,22 @@
-# Module 00 - Architecture and the OpenStack setup
+# Appendix A - Two VMs on OpenStack (optional, not tested)
 
-**Time:** about 45 minutes
-**You will:** understand what you are going to build and why it is split over two VMs, then create
-the network rules, the two VMs and your SSH access in OpenStack.
+The main course runs everything on **one machine** (Modules 00-08). A company would split it:
+the application on its own VM, the monitoring tools on another, with firewalls between them. This
+appendix keeps the OpenStack part of an earlier, two-VM version of the course, for a later
+"move it to production" exercise. **Nothing here has been tested yet.**
+
+What changes when you split the lab over two VMs:
+
+| On one machine (this course) | On two VMs |
+|---|---|
+| Every tool listens on 127.0.0.1 | The tools that other VMs call listen on the private address (`network.host`, `--web.listen-address`, `endpoint: 0.0.0.0:...`) |
+| No firewall needed | ufw on each VM plus OpenStack security groups: allow only the ports another VM needs (for example OTLP 4317 from app-vm to obs-vm) |
+| Collector to Jaeger and the app to the Collector in plain text | TLS between the VMs: a certificate for the Collector gateway from the lab CA, the CA certificate copied to app-vm |
+| One Collector | Two: an *agent* on app-vm (app data + host metrics) and a *gateway* on obs-vm (sends to the backends) |
+| Certificates for `localhost` | Certificates with the VM names and private addresses in the subjectAltName |
+| Browser on `localhost` | SSH tunnels through a jump host, or nginx with HTTPS in front |
+
+Module numbers in the text below refer to that earlier version.
 
 ## 1. What you will build
 
@@ -172,4 +186,4 @@ connection. What happens to it if obs-vm is down?
 **Question 0.3** - The security group allows port 4317 from `--remote-group sre-app`, not from
 `10.0.0.12/32`. What is the advantage when you add a second app VM?
 
-**Next:** [Module 01 - Base server setup](01-base-server-setup.md)
+**Back to the course:** [Module 00 - What you build](00-overview.md). The base setup of the two VMs is in the git history (commit 7325f31, `docs/01-base-server-setup.md`).

@@ -1,8 +1,8 @@
 # /etc/opensearch/opensearch-security/internal_users.yml - SRE lab.
 # Only the admin user. The package's demo users (kibanaserver, logstash, readall, ...) are gone.
-# Service users for the Collector, Jaeger and Grafana are added in their modules, with the REST API.
+# Service users for Grafana and the Collector are added in their modules, with the REST API.
 #
-# ADMIN_PASSWORD_HASH is replaced in Module 02 with the bcrypt hash made by hash.sh.
+# ADMIN_PASSWORD_HASH is replaced in Module 05 with the bcrypt hash made by hash.sh.
 # Never put a clear-text password in this file.
 
 _meta:

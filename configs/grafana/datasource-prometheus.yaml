@@ -1,0 +1,14 @@
+# /etc/grafana/provisioning/datasources/prometheus.yaml - SRE lab. Installed by Module 04 (rendered).
+# Provisioned data sources are created at every Grafana start and cannot be changed in the UI:
+# the file is the single source of truth.
+apiVersion: 1
+datasources:
+  - name: Prometheus (SRE lab)
+    uid: lab-prometheus
+    type: prometheus
+    access: proxy
+    url: http://127.0.0.1:@PROM_PORT@
+    isDefault: true
+    editable: false
+    jsonData:
+      timeInterval: 15s      # = Prometheus scrape_interval, so $__rate_interval is right

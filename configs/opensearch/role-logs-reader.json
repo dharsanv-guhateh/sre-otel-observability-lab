@@ -1,0 +1,10 @@
+{
+  "description": "SRE lab: Grafana reads logs from ss4o_logs-* indices",
+  "cluster_permissions": ["cluster_composite_ops_ro"],
+  "index_permissions": [
+    {
+      "index_patterns": ["ss4o_logs-*"],
+      "allowed_actions": ["read", "indices:admin/mappings/get", "indices:admin/resolve/index"]
+    }
+  ]
+}

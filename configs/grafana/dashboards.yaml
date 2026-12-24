@@ -1,0 +1,11 @@
+# /etc/grafana/provisioning/dashboards/sre-lab.yaml - SRE lab. Installed by Module 04.
+# Grafana loads every dashboard JSON file in /var/lib/grafana/dashboards/sre-lab into the folder "SRE lab".
+apiVersion: 1
+providers:
+  - name: sre-lab
+    folder: SRE lab
+    type: file
+    allowUiUpdates: false
+    updateIntervalSeconds: 30
+    options:
+      path: /var/lib/grafana/dashboards/sre-lab

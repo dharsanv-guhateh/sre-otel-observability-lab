@@ -1,27 +1,28 @@
-# /etc/opensearch/opensearch.yml - SRE lab, production-style single node on obs-vm.
-# Installed by Module 02. Owner root:opensearch, mode 0640 (the service can read it, not change it).
+# /etc/opensearch/opensearch.yml - SRE lab, production-style single node on your machine.
+# Installed by Module 05 (rendered: @...@ = your ports). Owner root:opensearch, mode 0640
+# (the service can read it, not change it).
 
 # ---------------------------------------------------------------- Cluster --
 cluster.name: sre-lab
-node.name: obs-vm
+node.name: sre-lab-node
 # One node. A production cluster has 3+ nodes and uses discovery.seed_hosts +
 # cluster.initial_cluster_manager_nodes instead.
 discovery.type: single-node
 
 # ---------------------------------------------------------------- Paths ----
-# In production, path.data sits on its own disk (an OpenStack volume), see Module 02, step 9.
+# In production, path.data sits on its own disk (a separate volume), so it can grow on its own.
 path.data: /var/lib/opensearch
 path.logs: /var/log/opensearch
 
 # ---------------------------------------------------------------- Network --
-# _local_ = 127.0.0.1, _site_ = the VM's private address. Nothing else can connect:
-# the host firewall (ufw) and the OpenStack security group block port 9200 from outside.
-network.host: [_local_, _site_]
-http.port: 9200
-transport.port: 9300
+# 127.0.0.1 only: nothing outside this machine can connect.
+# (Bound to loopback, OpenSearch also skips its production "bootstrap checks".)
+network.host: 127.0.0.1
+http.port: @OS_PORT@
+transport.port: @OS_TRANSPORT_PORT@
 
 # ---------------------------------------------------------------- TLS ------
-# Certificates signed by the lab CA (Module 01). Paths are relative to /etc/opensearch.
+# Certificates signed by the lab CA (Module 05). Paths are relative to /etc/opensearch.
 plugins.security.ssl.transport.pemcert_filepath: certs/node.pem
 plugins.security.ssl.transport.pemkey_filepath: certs/node-key.pem
 plugins.security.ssl.transport.pemtrustedcas_filepath: certs/ca.pem
@@ -35,7 +36,7 @@ plugins.security.ssl.http.pemtrustedcas_filepath: certs/ca.pem
 # Who is a node, and who may change the security configuration (securityadmin.sh).
 # These must match the certificate subjects exactly (see: openssl x509 -noout -subject -nameopt RFC2253).
 plugins.security.nodes_dn:
-  - "CN=obs-vm,OU=SRE Lab,O=Training"
+  - "CN=sre-lab-node,OU=SRE Lab,O=Training"
 plugins.security.authcz.admin_dn:
   - "CN=sre-lab-admin,OU=SRE Lab,O=Training"
 
