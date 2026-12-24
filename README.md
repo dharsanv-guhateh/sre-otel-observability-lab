@@ -29,17 +29,22 @@ Other branches of this repository:
 |---|---|---|---|
 | 00 | [Architecture and OpenStack](docs/00-architecture-and-openstack.md) | Why two VMs and two Collectors, security groups, jump host, SSH tunnels | Ready |
 | 01 | [Base server setup](docs/01-base-server-setup.md) | Host names, updates and package holds, UTC time, swap, ufw, your own CA | Ready |
-| 02 | [OpenSearch with TLS and users](docs/02-opensearch.md) | apt repository with signing key, replacing the demo security, certificates, bcrypt users, heap, `securityadmin.sh` | Ready |
-| 03 | Prometheus and Alertmanager | Release binaries with sha256 checks, writing systemd units, retention, alert rules | Planned |
-| 04 | Grafana | apt install, provisioning data sources and dashboards from files | Planned |
-| 05 | Jaeger | Traces stored in OpenSearch, a least-privilege OpenSearch user | Planned |
-| 06 | OTel Collector gateway | TLS receiver, exporters to every backend, validate before reload | Planned |
-| 07 | App VM | PetClinic as a systemd service with the Java agent, Collector agent with host metrics | Planned |
-| 08 | nginx in front | One HTTPS entry point, basic auth for Prometheus and Jaeger | Planned |
-| 09 | SRE exercises | RED dashboard, alerts reaching Alertmanager, error bursts and load spikes | Planned |
-| 10 | Incident drills | Collector down, disk full, OpenSearch red, expired certificate, bad config | Planned |
-| 11 | Day-2 operations | Backups and restore, upgrades, log rotation | Planned |
-| 12 | Ansible | Rebuild both VMs with one playbook | Planned |
+| 02 | [The application: Spring PetClinic](docs/02-petclinic-app.md) | Build from source, check the port is free, run it, open it through an SSH tunnel, run it as a hardened systemd service that restarts itself | Ready |
+| 03 | [OpenSearch with TLS and users](docs/03-opensearch.md) | apt repository with signing key, replacing the demo security, certificates, bcrypt users, heap, `securityadmin.sh` | Ready |
+| 04 | Prometheus and Alertmanager | Release binaries with sha256 checks, writing systemd units, retention, alert rules | Planned |
+| 05 | Grafana | apt install, provisioning data sources and dashboards from files | Planned |
+| 06 | Jaeger | Traces stored in OpenSearch, a least-privilege OpenSearch user | Planned |
+| 07 | OTel Collector gateway | TLS receiver, exporters to every backend, validate before reload | Planned |
+| 08 | Instrument the app | OTel Java agent on PetClinic, Collector agent with host metrics on app-vm | Planned |
+| 09 | nginx in front | One HTTPS entry point, basic auth for Prometheus and Jaeger | Planned |
+| 10 | SRE exercises | RED dashboard, alerts reaching Alertmanager, error bursts and load spikes | Planned |
+| 11 | Incident drills | Collector down, disk full, OpenSearch red, expired certificate, bad config | Planned |
+| 12 | Day-2 operations | Backups and restore, upgrades, log rotation | Planned |
+| 13 | Ansible | Rebuild both VMs with one playbook | Planned |
+
+The order follows real life: the **application runs first** (Module 02), without any monitoring.
+Then you build the monitoring platform tool by tool (03-07), and finally *onboard* the application
+to it (08).
 
 ## How to work through a module
 
@@ -49,7 +54,7 @@ Other branches of this repository:
 - **Read before you run.** The text explains why each command is there; the questions make you
   look at what it did.
 - **End every module with its check script**, for example
-  `~/sre-otel-observability-lab/verify/verify-02-opensearch.sh`. It only reads, never changes
+  `~/sre-otel-observability-lab/verify/verify-03-opensearch.sh`. It only reads, never changes
   anything, and says what to fix.
 
 ## Repository layout
@@ -60,7 +65,7 @@ Other branches of this repository:
 ├── docs/                         # One runbook per module
 ├── configs/                      # Config files the runbooks install (opensearch/, later prometheus/, ...)
 ├── verify/                       # verify-NN-*.sh: read-only checks, one per module
-├── grafana/dashboards/           # RED + JVM dashboard (Module 04)
+├── grafana/dashboards/           # RED + JVM dashboard (Module 05)
 └── reference/native-quickstart/  # The earlier one-command installer (lab.sh) and its exercises, for comparison
 ```
 
@@ -69,13 +74,14 @@ one machine with a single command. It is kept to compare with, not to follow.
 
 ## Notes for instructors
 
-- **Tested** (2026-12-24): Modules 01 and 02 were run block by block, exactly as written, on two
+- **Tested** (2026-12-24): Modules 01 to 03 were run block by block, exactly as written, on two
   systemd-enabled Ubuntu 24.04 containers standing in for the two VMs; both check scripts pass.
   **Not tested:** the OpenStack commands in Module 00 (security groups, servers, floating IP, SSH
-  jump host) and the extra-disk step in Module 02. Do a first run on your OpenStack before a class.
+  jump host), the browser step through the SSH tunnel (Module 02) and the extra-disk step in Module 03. Do a first run on your OpenStack before a class.
 - **Security review needed:** the lab runs its own CA (key in `/root/sre-lab-ca` on obs-vm). The
   OpenSearch admin password is chosen by each student and stored only as a bcrypt hash; the runbook
   passes it to `curl` on the command line in a few checks (Question 2.4 discusses this).
 - **Versions:** OpenSearch 2.19.9 (the latest 2.19 patch when this was written), Ubuntu 24.04.
+- **PetClinic** is built from the `main` branch of spring-projects/spring-petclinic; Module 02 prints the commit it built.
 - **Sizing:** obs-vm 4 vCPU / 8 GB / 50 GB; app-vm 2 vCPU / 4 GB / 20 GB. OpenSearch alone used about
   2.5 GB of RAM in the test (2 GB heap).

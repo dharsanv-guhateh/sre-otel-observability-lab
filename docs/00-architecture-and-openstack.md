@@ -42,12 +42,16 @@ Why two VMs and two Collectors?
 |---|---|---|---|
 | both | 22 | SSH | obs-vm: your laptop. app-vm: obs-vm only (jump host) |
 | obs-vm | 4317 | Collector gateway, OTLP gRPC + TLS | app-vm only |
-| obs-vm | 443 | nginx: Grafana, Prometheus, Jaeger, Alertmanager (Module 08) | your laptop |
+| obs-vm | 443 | nginx: Grafana, Prometheus, Jaeger, Alertmanager (Module 09) | your laptop |
 | obs-vm | 9200, 9300 | OpenSearch HTTP and transport | obs-vm itself only |
 | obs-vm | 9090, 9093, 3000, 16686 | Prometheus, Alertmanager, Grafana, Jaeger | obs-vm itself (nginx in front) |
-| app-vm | 8080 | PetClinic | app-vm itself, and obs-vm (nginx) |
+| app-vm | 8080 (or the free port you pick in Module 02) | PetClinic | app-vm itself, and obs-vm (nginx, Module 09) |
 
-Until Module 08 you reach the web UIs through an **SSH tunnel** (step 5).
+Until Module 09 you reach the web UIs through an **SSH tunnel** (step 5).
+
+**The order of the course** follows real life: first the **application** runs on app-vm, without any
+monitoring (Module 02). Then you build the monitoring platform on obs-vm, tool by tool (Modules
+03-07). Finally you *onboard* the application to it (Module 08).
 
 **Question 0.1** - Two layers block traffic: the OpenStack **security group** (outside the VM) and
 **ufw** (inside the VM, Module 01). Why use both?
@@ -154,7 +158,7 @@ ssh obs hostname                   # first time: type 'yes' to accept the host k
 ssh app hostname
 ```
 
-To open a web UI that only listens on obs-vm (before Module 08), forward a port through SSH. For
+To open a web UI that only listens on obs-vm (before Module 09), forward a port through SSH. For
 example, Grafana on obs-vm:3000 becomes http://localhost:3000 on your laptop:
 
 <!-- run: laptop -->

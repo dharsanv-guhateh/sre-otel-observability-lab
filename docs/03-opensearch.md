@@ -1,4 +1,4 @@
-# Module 02 - OpenSearch with TLS and users
+# Module 03 - OpenSearch with TLS and users
 
 **Time:** about 60 minutes
 **You will:** install OpenSearch from its official apt repository, replace the package's demo
@@ -13,7 +13,7 @@ source ~/sre-lab.env
 cd ~/sre-otel-observability-lab
 ```
 
-OpenSearch stores the **logs** (Module 06) and, in production, Jaeger's **traces** too (Module 05).
+OpenSearch stores the **logs** (Module 07) and, in production, Jaeger's **traces** too (Module 06).
 
 ## 1. Kernel settings
 
@@ -265,7 +265,7 @@ sudo OPENSEARCH_JAVA_HOME=/usr/share/opensearch/jdk \
 ```
 
 It ends with `Done with success`. Day to day, you add users and roles with the REST API instead
-(`/_plugins/_security/api/...`): Modules 05 and 06 create the users for Jaeger and the Collector
+(`/_plugins/_security/api/...`): Modules 06 and 07 create the users for Jaeger and the Collector
 that way.
 
 ## 9. Data on its own disk (production practice)
@@ -308,9 +308,9 @@ curl -s -m 5 -o /dev/null -w '%{http_code}\n' https://obs-vm:9200 || echo "block
 
 <!-- run: obs-vm -->
 ```bash
-~/sre-otel-observability-lab/verify/verify-02-opensearch.sh
+~/sre-otel-observability-lab/verify/verify-03-opensearch.sh
 ```
 
 It asks for the admin password (or reads `OS_ADMIN_PW`). Every line must be `[ OK ]`.
 
-**Next:** Module 03 - Prometheus and Alertmanager (coming next)
+**Next:** Module 04 - Prometheus and Alertmanager (coming next)

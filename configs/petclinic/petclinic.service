@@ -1,0 +1,34 @@
+# /etc/systemd/system/petclinic.service - SRE lab: Spring PetClinic on app-vm.
+# Installed by Module 02. Settings (port, memory) are in /etc/petclinic/petclinic.env.
+
+[Unit]
+Description=Spring PetClinic (SRE lab)
+Documentation=https://github.com/spring-projects/spring-petclinic
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=petclinic
+Group=petclinic
+WorkingDirectory=/opt/petclinic
+EnvironmentFile=/etc/petclinic/petclinic.env
+# $JAVA_OPTS (without braces) is split into separate arguments by systemd.
+ExecStart=/usr/bin/java $JAVA_OPTS -jar /opt/petclinic/petclinic.jar
+# Java exits with 143 when it is stopped with SIGTERM: that is a clean stop, not a failure.
+SuccessExitStatus=143
+Restart=on-failure
+RestartSec=5
+# Logs go to the journal: journalctl -u petclinic
+
+# Hardening: the app may not change the system, nor read your home directories.
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+
+[Install]
+WantedBy=multi-user.target

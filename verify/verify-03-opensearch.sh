@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# verify-02-opensearch.sh - checks Module 02 (OpenSearch with TLS and users) on obs-vm.
+# verify-03-opensearch.sh - checks Module 03 (OpenSearch with TLS and users) on obs-vm.
 # It only reads; it changes nothing. It needs the admin password: from OS_ADMIN_PW, or it asks.
 set -uo pipefail
 
@@ -8,7 +8,7 @@ pass() { printf '  [ OK ] %s\n' "$1"; ok=$((ok + 1)); }
 bad()  { printf '  [FAIL] %s\n         -> %s\n' "$1" "$2"; fail=$((fail + 1)); }
 
 URL="https://obs-vm:9200"
-echo "=== Module 02 checks (OpenSearch) on $(hostname) ==="
+echo "=== Module 03 checks (OpenSearch) on $(hostname) ==="
 if [ "$(hostname)" != obs-vm ]; then echo "Run this on obs-vm."; exit 1; fi
 
 if [ -z "${OS_ADMIN_PW:-}" ]; then

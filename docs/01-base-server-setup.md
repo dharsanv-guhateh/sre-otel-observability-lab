@@ -185,7 +185,7 @@ sudo install -m 644 /root/sre-lab-ca/ca.crt /usr/local/share/ca-certificates/sre
 sudo update-ca-certificates
 ```
 
-app-vm needs the CA certificate too (Module 07 connects to the gateway with TLS). Copy it through
+app-vm needs the CA certificate too (Module 08 connects it to the gateway with TLS). Copy it through
 your laptop:
 
 <!-- run: skip-test (the test harness copies the file between the VMs) -->
@@ -216,4 +216,4 @@ certificate expires?
 
 Every line must be `[ OK ]`. A `[FAIL]` line says what to fix.
 
-**Next:** [Module 02 - OpenSearch](02-opensearch.md)
+**Next:** [Module 02 - The application: Spring PetClinic](02-petclinic-app.md)
