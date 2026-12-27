@@ -1,32 +1,35 @@
 # Exercise 02 - RED metrics, traces, logs, alerts and an incident drill
 
 **Time:** about 60 minutes
-**Before you start:** Exercise 01 is done and `./lab.sh status` shows all four processes running.
+**Before you start:** Exercise 01 is done, `./lab.sh status` shows every component UP, and
+`./student-lab.sh check` passes.
 
 You will measure PetClinic with the **RED** method (Rate, Errors, Duration), follow a single
 request through traces and logs, write alert rules, and then work an incident from alert to cause.
 
-Replace `<PROM>` below with your Prometheus address (`./lab.sh status` prints it, e.g. `localhost:9091`).
+The URLs below use the default ports. If the lab moved a port, `./lab.sh status` shows the one in use.
 
 ---
 
 ## Part 1 - RED metrics
 
+Open the Grafana dashboard first: `http://localhost:3000/d/petclinic-red` (folder **SRE Lab**).
+It refreshes every 10s. Then send healthy traffic:
+
 ```bash
-./lab.sh traffic        # 60s of normal browsing (about 1 in 50 requests hits PetClinic's failing /oups page)
-./lab.sh verify         # checks metrics, traces and logs, and prints the queries below
+./student-lab.sh baseline     # 60s of normal browsing; saves Rate, Errors, p95 and CPU as your baseline
 ```
 
-Open `http://<PROM>/query` and run each query. Use the **Graph** tab.
+Open `http://localhost:9090/query` and run each query. Use the **Graph** tab.
 
 | Signal | PromQL |
 |---|---|
-| **Rate** (req/s) | `sum(rate(http_server_request_duration_seconds_count{job="petclinic"}[5m]))` |
-| **Errors** (5xx ratio) | `(sum(rate(http_server_request_duration_seconds_count{job="petclinic",http_response_status_code=~"5.."}[5m])) or vector(0)) / sum(rate(http_server_request_duration_seconds_count{job="petclinic"}[5m]))` |
-| **Duration** (p95, seconds) | `histogram_quantile(0.95, sum by (le) (rate(http_server_request_duration_seconds_bucket{job="petclinic"}[5m])))` |
-| Rate per route | `sum by (http_route) (rate(http_server_request_duration_seconds_count{job="petclinic"}[5m]))` |
+| **Rate** (req/s) | `sum(rate(http_server_request_duration_seconds_count{job="spring-petclinic"}[5m]))` |
+| **Errors** (5xx ratio) | `(sum(rate(http_server_request_duration_seconds_count{job="spring-petclinic",http_response_status_code=~"5.."}[5m])) or vector(0)) / sum(rate(http_server_request_duration_seconds_count{job="spring-petclinic"}[5m]))` |
+| **Duration** (p95, seconds) | `histogram_quantile(0.95, sum by (le) (rate(http_server_request_duration_seconds_bucket{job="spring-petclinic"}[5m])))` |
+| Rate per route | `sum by (http_route) (rate(http_server_request_duration_seconds_count{job="spring-petclinic"}[5m]))` |
 
-Record your baseline:
+Record your baseline (`./student-lab.sh red` prints it next to the current values):
 
 | Rate (req/s) | Error ratio (%) | p95 (ms) |
 |---|---|---|
@@ -41,7 +44,13 @@ parts of `http_server_request_duration_seconds_count` did the Collector add, and
 
 ## Part 2 - Traces
 
-Open Jaeger (`http://localhost:16686`), choose **Service: petclinic**, click **Find Traces**.
+Create some failures, then look at them in Jaeger:
+
+```bash
+./student-lab.sh errors       # 500, 400 and 404 errors plus normal requests; compares metrics, traces and logs
+```
+
+Open Jaeger (`http://localhost:16686`), choose **Service: spring-petclinic**, click **Find Traces**.
 
 - [ ] Open a trace for `GET /owners/{ownerId}`. How many spans does it have? Which span is the database query?
 - [ ] Find a failed request: **Tags** `error=true`, then **Find Traces**. Open it and read the exception event on the span.
@@ -50,32 +59,39 @@ Open Jaeger (`http://localhost:16686`), choose **Service: petclinic**, click **F
 **Question 2.1** - The route label in Prometheus is `/owners/{ownerId}`, not `/owners/1`. Why does
 that matter for metrics (hint: cardinality) but not for traces?
 
+**Question 2.2** - `./student-lab.sh errors` sent 400 and 404 responses too. Are they marked as
+errors in Jaeger? In the Grafana *Error ratio* panels?
+
 ---
 
 ## Part 3 - Logs, correlated with traces
 
-The agent ships the app's logs over OTLP. The Collector writes them to `workspace/logs/otel-logs.json`.
-Show the log records that carry a trace ID:
+The lab prints the `trace_id` and `span_id` in every line of `workspace/petclinic.log`, and the
+agent also ships the logs over OTLP, so the Collector sends them to OpenSearch.
 
 ```bash
-jq -c '.resourceLogs[].scopeLogs[].logRecords[]
-       | select(.traceId != null and .traceId != "")
-       | {severity: .severityText, traceId, body: (.body.stringValue // "" | .[0:90])}' \
-   workspace/logs/otel-logs.json | tail -5
+./student-lab.sh log                     # one failing request: its log lines, its Jaeger link, an OpenSearch query
+./student-lab.sh trace-logs              # recent trace ids found in the app log
+./student-lab.sh trace-logs <trace_id>   # every log line of one trace
 ```
 
-(No `jq`? Use `grep -o '"traceId":"[0-9a-f]*"' workspace/logs/otel-logs.json | tail -5`.)
+Search OpenSearch for the same trace id:
 
-- [ ] Find the log line for the failed trace ID you noted in Part 2.
-- [ ] Do the reverse: copy a `traceId` from a log line and paste it into Jaeger's search box (top bar). Does the trace open?
+```bash
+curl -sk -u admin:"$OPENSEARCH_INITIAL_ADMIN_PASSWORD" \
+  "https://localhost:9200/_search?q=%22<trace_id>%22&size=5" | jq '.hits.hits[]._source'
+```
 
-**Question 3.1** - Normal page views produce almost no trace-linked logs. Which requests do, and why?
+- [ ] Find the log lines for the failed trace ID you noted in Part 2.
+- [ ] Do the reverse: copy a `trace_id` from a log line and paste it into Jaeger's search box (top bar). Does the trace open?
+
+**Question 3.1** - Normal page views write no log lines. Which requests do, and why?
 
 ---
 
 ## Part 4 - Write the alert rules
 
-Open **`workspace/configs/alert-rules.yml`** (it contains `groups: []`) and replace its contents with:
+Create **`configs/alert-rules.yml`**:
 
 ```yaml
 groups:
@@ -84,11 +100,11 @@ groups:
       - alert: PetclinicHighErrorRatio
         expr: |
           (
-            sum(rate(http_server_request_duration_seconds_count{job="petclinic", http_response_status_code=~"5.."}[1m]))
+            sum(rate(http_server_request_duration_seconds_count{job="spring-petclinic", http_response_status_code=~"5.."}[1m]))
             or vector(0)
           )
           /
-          sum(rate(http_server_request_duration_seconds_count{job="petclinic"}[1m]))
+          sum(rate(http_server_request_duration_seconds_count{job="spring-petclinic"}[1m]))
           > 0.05
         for: 1m
         labels:
@@ -100,7 +116,7 @@ groups:
       - alert: PetclinicSlowRequests
         expr: |
           histogram_quantile(0.95,
-            sum by (le) (rate(http_server_request_duration_seconds_bucket{job="petclinic"}[5m]))
+            sum by (le) (rate(http_server_request_duration_seconds_bucket{job="spring-petclinic"}[5m]))
           ) > 0.5
         for: 5m
         labels:
@@ -110,24 +126,50 @@ groups:
           description: "p95 request duration is {{ $value | humanizeDuration }}."
 ```
 
-```bash
-./lab.sh reload     # validates, then reloads Prometheus ("rules loaded: 2")
+Then load it from **`configs/prometheus.yml.starter`**. Add this block above `scrape_configs:`:
+
+```yaml
+rule_files:
+  - "../configs/alert-rules.yml"
 ```
 
-- [ ] `http://<PROM>/alerts` shows both rules as **Inactive** (green).
+The path is relative to the running copy of the config, `workspace/prometheus.yml`, so `../configs/`
+points to the file you just created.
+
+```bash
+./lab.sh reload-prometheus    # promtool checks the config and the rules, then restarts Prometheus
+```
+
+- [ ] promtool prints `SUCCESS: 2 rules found`.
+- [ ] `http://localhost:9090/alerts` shows both rules as **Inactive** (green).
 
 **Question 4.1** - What does `for: 1m` protect you from? What does it cost you?
 
-**Question 4.2** - Your baseline error ratio from Part 1 is about 2%. Why is the threshold 5% and not 1%?
+**Question 4.2** - Why is the threshold 5% and not 0.1%? What would happen during normal traffic
+with a threshold that low?
 
 ---
 
 ## Part 5 - Incident drill
 
-Keep `http://<PROM>/alerts` open in your browser, then run:
+Keep `http://localhost:9090/alerts` open in your browser, then run this 3-minute drill: about 1 in 3
+requests hits `/oups`, which always fails.
 
 ```bash
-./lab.sh incident   # 3 minutes; about 1 in 3 requests fails. Prints the alert states every 15s.
+APP=http://localhost:8081      # your PetClinic URL, from ./lab.sh status
+end=$((SECONDS + 180))
+while [ "$SECONDS" -lt "$end" ]; do
+  curl -s -o /dev/null "$APP/"
+  curl -s -o /dev/null "$APP/owners/find"
+  curl -s -o /dev/null "$APP/oups"
+  sleep 0.3
+done; echo "Drill over"
+```
+
+To watch the alert state in a second terminal instead of the browser:
+
+```bash
+watch -n 15 "curl -s http://localhost:9090/api/v1/alerts | jq -r '.data.alerts[] | \"\(.labels.alertname) \(.state)\"'"
 ```
 
 Work through this checklist **while the drill runs**. Write down the time of each step.
@@ -136,10 +178,10 @@ Work through this checklist **while the drill runs**. Write down the time of eac
 |---|---|---|
 | 1 | `PetclinicHighErrorRatio` turns **Pending** (yellow) | |
 | 2 | It turns **Firing** (red), about 1 minute later | |
-| 3 | **Scope**: which route fails? `sum by (http_route, http_response_status_code) (rate(http_server_request_duration_seconds_count{job="petclinic"}[1m]))` | |
-| 4 | **Evidence**: in Jaeger, `error=true` traces for that route - what exception? | |
-| 5 | **Logs**: find the matching `SEVERE` log line by `traceId` (Part 3 command) | |
-| 6 | **Impact**: what share of all requests failed at the peak? | |
+| 3 | **Scope**: which route fails? `sum by (http_route, http_response_status_code) (rate(http_server_request_duration_seconds_count{job="spring-petclinic"}[1m]))` | |
+| 4 | **Evidence**: in Jaeger, `error=true` traces for that route. What exception? | |
+| 5 | **Logs**: find the matching `ERROR` log line with `./student-lab.sh trace-logs <trace_id>` | |
+| 6 | **Impact**: what share of all requests failed at the peak? (Grafana *Error ratio* panel) | |
 | 7 | **Recovery**: after the drill ends, how long until the alert goes back to **Inactive**? | |
 
 ---
@@ -150,12 +192,16 @@ Work through this checklist **while the drill runs**. Write down the time of eac
    (Agent export interval, scrape interval, `rate()` window, rule evaluation interval, `for:`.)
 2. Which signal told you **that** something was wrong, which told you **where**, and which told you **why**?
 3. `/oups` failures are by design. In a real service, would you silence this alert, fix the code, or change the SLO? Why?
-4. `PetclinicSlowRequests` did not fire. Design a drill that would make it fire.
+4. `PetclinicSlowRequests` did not fire. Try to make it fire with a bigger traffic spike:
+   `CPU_WORKERS=16 CPU_SECONDS=360 ./student-lab.sh cpu`. Did p95 cross 500ms for 5 minutes? If
+   not, what does that tell you about the threshold?
 5. Write a two-line incident summary: impact, duration, cause, detection time.
 
 When you are done:
 
 ```bash
-./lab.sh stop       # stop everything
-./lab.sh reset      # optional: clear configs and progress to do the lab again (keeps downloads)
+./lab.sh stop              # stop everything, keep it installed
+./lab.sh uninstall all     # optional: remove everything the lab installed (asks first)
 ```
+
+To do the lab again from the starter configs: `git checkout configs/` and delete `configs/alert-rules.yml`.

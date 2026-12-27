@@ -278,6 +278,7 @@ Prometheus, Jaeger and PetClinic do not. Start them with `./lab.sh reload-promet
 ```
 .
 ├── README.md
+├── SETUP-GUIDE.md                          # Every command from a fresh machine to a running lab (includes the solutions)
 ├── lab.sh                                  # Installs, starts, stops and uninstalls the tools; prints NEXT STEP
 ├── student-lab.sh                          # Exercises: check, log, baseline, errors, cpu, trace-logs, red
 ├── configs/
@@ -287,8 +288,8 @@ Prometheus, Jaeger and PetClinic do not. Start them with `./lab.sh reload-promet
 ├── grafana/
 │   └── dashboards/petclinic-red.json       # RED + JVM dashboard, loaded by ./lab.sh setup-grafana
 ├── exercises/
-│   ├── 01-install-and-configs.md
-│   └── 02-red-traces-logs-alerts.md
+│   ├── 01-install-and-configs.md           # Install the tools, write the Collector and Prometheus configs
+│   └── 02-red-traces-logs-alerts.md        # RED metrics, traces, logs, alert rules, an incident drill
 └── workspace/                              # Created at runtime, gitignored
     ├── bin/                                # prometheus, promtool, jaeger, opentelemetry-javaagent.jar
     ├── spring-petclinic/                   # Clone of https://github.com/spring-projects/spring-petclinic
