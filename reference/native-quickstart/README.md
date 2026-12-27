@@ -48,6 +48,9 @@ the lab moves it (see [Ports](#ports)).
 
 ## Quick start
 
+Every command from a fresh machine to a running lab, configs included, is in
+**[SETUP-GUIDE.md](SETUP-GUIDE.md)**.
+
 Install everything in one go:
 
 ```bash
@@ -316,8 +319,9 @@ The Collector's running config is `/etc/otelcol-contrib/config.yaml` (Debian pac
 
 ## Notes for instructors
 
-- This repository has no solution configs. `student-lab.sh check` tells students which piece is
-  missing, without giving away the YAML.
+- The solution configs are in step 6 of [SETUP-GUIDE.md](SETUP-GUIDE.md). Students doing the
+  hands-on tasks shouldn't read it first: `student-lab.sh check` tells them which piece is missing,
+  without giving away the YAML.
 - PetClinic, Prometheus and the Jaeger UI have no authentication and listen on all interfaces, and so
   does the Collector with the starter config. Run the lab on a trusted network or behind a firewall.
 - `./lab.sh setup-grafana` only changes a Grafana that the lab installed. For a Grafana you had
